@@ -15,7 +15,7 @@ from unicodedata import category
 from urllib.parse import urlsplit, urlunsplit
 
 if TYPE_CHECKING:
-    from sentry_sdk.types import Event, Hint
+    from sentry_sdk.types import DataCollectionUserOptions, Event, Hint
 
 _MAX_FRONTEND_DSN_LENGTH = 2_048
 _HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
@@ -111,6 +111,16 @@ def _scrub_pii(event: Event, _hint: Hint) -> Event | None:
     return event
 
 
+def _privacy_safe_data_collection() -> DataCollectionUserOptions:
+    """Return a Sentry SDK 2.75+/3.x ``data_collection`` config that omits PII."""
+    return {
+        "user_info": False,
+        "cookies": {"mode": "off"},
+        "http_bodies": [],
+        "gen_ai": {"inputs": False, "outputs": False},
+    }
+
+
 def init_error_tracking() -> None:
     """Initialize the Sentry SDK when SENTRY_DSN is configured; no-op otherwise."""
     if not error_tracking_enabled():
@@ -122,7 +132,7 @@ def init_error_tracking() -> None:
         dsn=os.environ["SENTRY_DSN"],
         environment=os.getenv("SENTRY_ENVIRONMENT", "production"),
         release=os.getenv("SENTRY_RELEASE") or None,
-        send_default_pii=False,
+        data_collection=_privacy_safe_data_collection(),
         before_send=_scrub_pii,
     )
 

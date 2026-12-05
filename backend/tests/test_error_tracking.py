@@ -6,6 +6,7 @@ from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
+import sentry_sdk
 from fastapi.testclient import TestClient
 from sentry_sdk.types import Event
 
@@ -58,8 +59,30 @@ def test_init_calls_sentry_with_privacy_safe_kwargs(monkeypatch: pytest.MonkeyPa
     assert kwargs["dsn"] == dsn
     assert kwargs["environment"] == "production"
     assert kwargs["release"] == "news-dashboard@1.2.3"
-    assert kwargs["send_default_pii"] is False
+    assert "send_default_pii" not in kwargs
+    assert kwargs["data_collection"] == {
+        "user_info": False,
+        "cookies": {"mode": "off"},
+        "http_bodies": [],
+        "gen_ai": {"inputs": False, "outputs": False},
+    }
     assert kwargs["before_send"] is _scrub_pii
+
+
+@pytest.mark.smoke
+def test_init_succeeds_with_installed_sentry_sdk(monkeypatch: pytest.MonkeyPatch) -> None:
+    dsn = "https://example@o0.ingest.sentry.io/0"
+    monkeypatch.setenv("SENTRY_DSN", dsn)
+    monkeypatch.setenv("SENTRY_ENVIRONMENT", "test")
+    monkeypatch.setenv("SENTRY_RELEASE", "news-dashboard@test")
+    previous_client = sentry_sdk.get_global_scope().get_client()
+    try:
+        init_error_tracking()
+        active_client = sentry_sdk.get_global_scope().get_client()
+        assert active_client.is_active()
+        assert active_client.dsn == dsn
+    finally:
+        sentry_sdk.get_global_scope().set_client(previous_client)
 
 
 @pytest.mark.smoke
