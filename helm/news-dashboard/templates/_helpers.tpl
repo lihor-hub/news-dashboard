@@ -49,6 +49,22 @@
 - name: FREE_LLM_BASE_URL
   value: {{ .Values.app.ai.freeLlmBaseUrl | quote }}
 {{- end }}
+{{- if .Values.app.ai.freeLlmModel }}
+- name: FREE_LLM_MODEL
+  value: {{ .Values.app.ai.freeLlmModel | quote }}
+{{- end }}
+{{- if .Values.app.ai.freeLlmEmbeddingModel }}
+- name: FREE_LLM_EMBEDDING_MODEL
+  value: {{ .Values.app.ai.freeLlmEmbeddingModel | quote }}
+{{- end }}
+{{- if .Values.app.ai.freeLlmTtsModel }}
+- name: FREE_LLM_TTS_MODEL
+  value: {{ .Values.app.ai.freeLlmTtsModel | quote }}
+{{- end }}
+{{- if .Values.app.ai.openaiFallbackEnabled }}
+- name: AI_OPENAI_FALLBACK_ENABLED
+  value: "true"
+{{- end }}
 {{- if .Values.app.ai.briefingModel }}
 - name: OPENAI_BRIEFING_MODEL
   value: {{ .Values.app.ai.briefingModel | quote }}

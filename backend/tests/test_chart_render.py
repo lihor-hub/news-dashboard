@@ -723,3 +723,21 @@ def test_helm_template_fails_with_empty_bundled_postgres_password() -> None:
     )
     assert res.returncode != 0
     assert "postgresql.password is required when postgresql.enabled=true" in res.stderr
+
+
+@pytest.mark.skipif(HELM_BIN is None, reason="helm binary not found on path")
+def test_helm_template_renders_free_llm_model_and_fallback_settings() -> None:
+    output = _render_chart(
+        "app.ai.freeLlmBaseUrl=https://llm.example/v1",
+        "app.ai.freeLlmModel=auto",
+        "app.ai.freeLlmEmbeddingModel=auto",
+        "app.ai.freeLlmTtsModel=auto",
+        "app.ai.openaiFallbackEnabled=true",
+    )
+    deployment_env = _env_block(_manifest_for_kind(output, "Deployment"))
+
+    assert 'value: "https://llm.example/v1"' in _env_entry(deployment_env, "FREE_LLM_BASE_URL")
+    assert 'value: "auto"' in _env_entry(deployment_env, "FREE_LLM_MODEL")
+    assert 'value: "auto"' in _env_entry(deployment_env, "FREE_LLM_EMBEDDING_MODEL")
+    assert 'value: "auto"' in _env_entry(deployment_env, "FREE_LLM_TTS_MODEL")
+    assert 'value: "true"' in _env_entry(deployment_env, "AI_OPENAI_FALLBACK_ENABLED")

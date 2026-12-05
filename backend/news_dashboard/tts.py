@@ -31,12 +31,16 @@ class TTSNotConfiguredError(Exception):
 
 
 def _tts_ai_config() -> tuple[str, str | None]:
-    """Resolve the (api_key, base_url) for TTS audio synthesis (OpenAI only)."""
-    from news_dashboard.ai_client import openai_config
+    """Resolve the (api_key, base_url) for TTS audio synthesis.
 
-    api_key, base_url = openai_config()
+    Routes through the free LLM gateway when configured, falling back to
+    ``OPENAI_API_KEY`` / ``OPENAI_BASE_URL`` for direct-OpenAI setups.
+    """
+    from news_dashboard.ai_client import free_llm_config
+
+    api_key, base_url = free_llm_config()
     if not api_key:
-        msg = "OPENAI_API_KEY is not configured"
+        msg = "TTS requires FREE_LLM_API_KEY or OPENAI_API_KEY to be configured"
         raise TTSNotConfiguredError(msg)
     return api_key, base_url
 
@@ -44,10 +48,8 @@ def _tts_ai_config() -> tuple[str, str | None]:
 def _script_ai_config() -> tuple[str, str | None]:
     """Resolve the (api_key, base_url) for podcast script (LLM chat) generation.
 
-    Script generation is a chat-completion call that works on any OpenAI-compatible
-    gateway, so it uses FREE_LLM_API_KEY. This is intentionally separate from
-    ``_tts_ai_config`` because the free LLM gateway supports chat completions but
-    not the ``audio/speech`` endpoint required for TTS audio synthesis.
+    Routes through the free LLM gateway when configured, falling back to
+    ``OPENAI_API_KEY`` / ``OPENAI_BASE_URL`` for direct-OpenAI setups.
     """
     from news_dashboard.ai_client import free_llm_config
 
@@ -105,17 +107,22 @@ def generate_audio(
 
     path.parent.mkdir(parents=True, exist_ok=True)
 
-    from news_dashboard.ai_client import get_openai_client, tts_timeout_seconds
+    from news_dashboard.ai_client import (
+        get_openai_client,
+        resolve_tts_model,
+        tts_timeout_seconds,
+    )
 
     client = get_openai_client(
         api_key=api_key, base_url=base_url, timeout_seconds=tts_timeout_seconds()
     )
+    model = resolve_tts_model(default=_MODEL)
     logger.info("Generating TTS audio for article %d (%d chars)", article_id, len(text))
     # audio/speech does not accept Langfuse trace kwargs, so TTS calls are
     # intentionally untraced. The wrapped client still routes through the same
     # factory but no span metadata is attached.
     with client.audio.speech.with_streaming_response.create(
-        model=_MODEL, voice=_VOICE, input=text
+        model=model, voice=_VOICE, input=text
     ) as response:
         response.stream_to_file(path)
     logger.info("TTS audio cached at %s", path)
@@ -149,11 +156,16 @@ def generate_podcast_audio(
 
     path.parent.mkdir(parents=True, exist_ok=True)
 
-    from news_dashboard.ai_client import get_openai_client, tts_timeout_seconds
+    from news_dashboard.ai_client import (
+        get_openai_client,
+        resolve_tts_model,
+        tts_timeout_seconds,
+    )
 
     client = get_openai_client(
         api_key=api_key, base_url=base_url, timeout_seconds=tts_timeout_seconds()
     )
+    model = resolve_tts_model(default=_PODCAST_MODEL)
 
     combined_bytes = bytearray()
     for idx, entry in enumerate(script):
@@ -173,7 +185,7 @@ def generate_podcast_audio(
         chunk_path = path.parent / f"podcast-{briefing_id}-chunk-{idx}.mp3"
         try:
             with client.audio.speech.with_streaming_response.create(
-                model=_PODCAST_MODEL, voice=voice, input=text
+                model=model, voice=voice, input=text
             ) as response:
                 response.stream_to_file(chunk_path)
 
@@ -241,14 +253,19 @@ def generate_lesson_podcast_audio(
 
     path.parent.mkdir(parents=True, exist_ok=True)
 
-    from news_dashboard.ai_client import get_openai_client, tts_timeout_seconds
+    from news_dashboard.ai_client import (
+        get_openai_client,
+        resolve_tts_model,
+        tts_timeout_seconds,
+    )
 
     client = get_openai_client(
         api_key=api_key, base_url=base_url, timeout_seconds=tts_timeout_seconds()
     )
+    model = resolve_tts_model(default=_PODCAST_MODEL)
     logger.info("Generating lesson podcast audio for lesson %d (%d chars)", lesson_id, len(text))
     with client.audio.speech.with_streaming_response.create(
-        model=_PODCAST_MODEL, voice=_ALEX_VOICE, input=text[:_MAX_CHARS]
+        model=model, voice=_ALEX_VOICE, input=text[:_MAX_CHARS]
     ) as response:
         response.stream_to_file(path)
     logger.info("Lesson podcast audio cached at %s", path)
@@ -283,12 +300,13 @@ def generate_podcast_script(briefing_content: dict[str, Any]) -> list[dict[str, 
         get_chat_model,
         get_prompt,
         langfuse_enabled,
+        resolve_chat_model,
         response_text,
         strip_markdown_fence,
     )
     from news_dashboard.prompt_catalog import get_chat_prompt
 
-    model = os.getenv("OPENAI_BRIEFING_MODEL", "gpt-4o-mini")
+    model = resolve_chat_model(os.getenv("OPENAI_BRIEFING_MODEL"), default="gpt-4o-mini")
     chat_model = get_chat_model(
         api_key=api_key,
         base_url=base_url,
@@ -424,16 +442,21 @@ def generate_lesson_recap_podcast_audio(
 
     path.parent.mkdir(parents=True, exist_ok=True)
 
-    from news_dashboard.ai_client import get_openai_client, tts_timeout_seconds
+    from news_dashboard.ai_client import (
+        get_openai_client,
+        resolve_tts_model,
+        tts_timeout_seconds,
+    )
 
     client = get_openai_client(
         api_key=api_key, base_url=base_url, timeout_seconds=tts_timeout_seconds()
     )
+    model = resolve_tts_model(default=_PODCAST_MODEL)
     logger.info(
         "Generating lesson recap podcast audio for recap %d (%d chars)", recap_id, len(text)
     )
     with client.audio.speech.with_streaming_response.create(
-        model=_PODCAST_MODEL, voice=_ALEX_VOICE, input=text[:_MAX_CHARS]
+        model=model, voice=_ALEX_VOICE, input=text[:_MAX_CHARS]
     ) as response:
         response.stream_to_file(path)
     logger.info("Lesson recap podcast audio cached at %s", path)

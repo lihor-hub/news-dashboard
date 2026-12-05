@@ -678,7 +678,11 @@ def generate_briefing(  # noqa: PLR0913, PLR0915
     if recent is not None:
         return recent
 
-    _env_model = os.getenv("OPENAI_BRIEFING_MODEL", DEFAULT_BRIEFING_MODEL)
+    from news_dashboard.ai_client import resolve_chat_model
+
+    _env_model = resolve_chat_model(
+        os.getenv("OPENAI_BRIEFING_MODEL"), default=DEFAULT_BRIEFING_MODEL
+    )
     resolved_model = model if model is not None else _env_model
     until_at = datetime.now(timezone.utc)
     since_at = _current_day_since_at(until_at)
@@ -1057,8 +1061,10 @@ def chat_with_briefing(
     database_url: str | None = None,
 ) -> str:
     """Answer a follow-up question grounded in the cited articles of a briefing."""
+    from news_dashboard.ai_client import resolve_chat_model
+
     api_key, base_url = _briefing_ai_config()
-    model = os.getenv("OPENAI_BRIEFING_MODEL", DEFAULT_BRIEFING_MODEL)
+    model = resolve_chat_model(os.getenv("OPENAI_BRIEFING_MODEL"), default=DEFAULT_BRIEFING_MODEL)
 
     briefing = get_briefing(briefing_id, database_url=database_url, user_id=user_id)
     if briefing is None:

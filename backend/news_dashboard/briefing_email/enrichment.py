@@ -406,11 +406,13 @@ def _research_tools(tavily_api_key: str, budget: _ResearchBudget) -> list[Any]:
 
 def _model_configs() -> list[tuple[str, str | None]]:
     primary = ai_client.free_llm_config()
-    fallback = ai_client.openai_config()
     configs: list[tuple[str, str | None]] = []
-    for item in (primary, fallback):
-        if item[0] and item not in configs:
-            configs.append(item)
+    if primary[0]:
+        configs.append(primary)
+    if ai_client.openai_fallback_enabled():
+        fallback = ai_client.openai_config()
+        if fallback[0] and fallback not in configs:
+            configs.append(fallback)
     return configs
 
 
@@ -426,10 +428,9 @@ def _invoke_deep_research(
     from openai import OpenAIError
 
     tavily_api_key = os.environ["TAVILY_API_KEY"]
-    model_name = (
-        os.getenv("OPENAI_BRIEFING_ENRICHMENT_MODEL")
-        or os.getenv("OPENAI_BRIEFING_MODEL")
-        or "gpt-4o-mini"
+    model_name = ai_client.resolve_chat_model(
+        os.getenv("OPENAI_BRIEFING_ENRICHMENT_MODEL") or os.getenv("OPENAI_BRIEFING_MODEL"),
+        default="gpt-4o-mini",
     )
     section_payload = [
         {
@@ -604,10 +605,9 @@ def enrich_briefing_for_email(  # noqa: PLR0911 - explicit fail-open outcomes
             payload,
             fetched_urls=fetched_urls,
         )
-        model = (
-            os.getenv("OPENAI_BRIEFING_ENRICHMENT_MODEL")
-            or os.getenv("OPENAI_BRIEFING_MODEL")
-            or "gpt-4o-mini"
+        model = ai_client.resolve_chat_model(
+            os.getenv("OPENAI_BRIEFING_ENRICHMENT_MODEL") or os.getenv("OPENAI_BRIEFING_MODEL"),
+            default="gpt-4o-mini",
         )
         save_completed_enrichment(
             user_id=user_id,

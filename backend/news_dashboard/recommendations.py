@@ -395,13 +395,13 @@ def generate_recommendation_explanation(
     """
     import os
 
-    from news_dashboard.ai_client import free_llm_config
+    from news_dashboard.ai_client import free_llm_config, resolve_chat_model
 
     api_key, base_url = free_llm_config()
     if not api_key:
         return None
 
-    model = os.getenv("OPENAI_BRIEFING_MODEL", "gpt-4o-mini")
+    model = resolve_chat_model(os.getenv("OPENAI_BRIEFING_MODEL"), default="gpt-4o-mini")
 
     init_db(db_path, database_url=database_url)
     with connect(db_path, database_url=database_url) as conn:

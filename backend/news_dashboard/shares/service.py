@@ -325,14 +325,14 @@ def generate_share_context(share_id: int) -> str | None:
 
     Returns None if no API key is configured or if the share doesn't exist.
     """
-    from news_dashboard.ai_client import free_llm_config
+    from news_dashboard.ai_client import free_llm_config, resolve_chat_model
 
     api_key, base_url = free_llm_config()
     if not api_key:
         logger.warning("generate_share_context: no AI API key configured, skipping")
         return None
 
-    model = os.getenv("OPENAI_BRIEFING_MODEL", DEFAULT_SHARE_MODEL)
+    model = resolve_chat_model(os.getenv("OPENAI_BRIEFING_MODEL"), default=DEFAULT_SHARE_MODEL)
 
     with connect() as conn:
         row = conn.execute(

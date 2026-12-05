@@ -44,6 +44,7 @@ def generate_lesson_recap_narrative(recap: dict[str, Any]) -> str:
             free_llm_config,
             get_chat_model,
             langfuse_enabled,
+            resolve_chat_model,
             response_text,
         )
 
@@ -51,7 +52,7 @@ def generate_lesson_recap_narrative(recap: dict[str, Any]) -> str:
         if not api_key:
             return fallback
 
-        model = os.getenv("OPENAI_BRIEFING_MODEL", "gpt-4o-mini")
+        model = resolve_chat_model(os.getenv("OPENAI_BRIEFING_MODEL"), default="gpt-4o-mini")
 
         metrics = {k: v for k, v in recap.items() if k != "generated_at"}
 

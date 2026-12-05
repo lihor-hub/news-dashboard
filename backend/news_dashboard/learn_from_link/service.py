@@ -810,10 +810,18 @@ def generate_slide_deck_content(lesson: dict[str, Any], user_id: int) -> dict[st
 
     from langfuse import propagate_attributes
 
-    from news_dashboard.ai_client import get_chat_model, get_prompt, langfuse_enabled, response_text
+    from news_dashboard.ai_client import (
+        get_chat_model,
+        get_prompt,
+        langfuse_enabled,
+        resolve_chat_model,
+        response_text,
+    )
     from news_dashboard.prompt_catalog import get_chat_prompt
 
-    model = os.getenv("OPENAI_LESSON_CHAT_MODEL", DEFAULT_LESSON_CHAT_MODEL)
+    model = resolve_chat_model(
+        os.getenv("OPENAI_LESSON_CHAT_MODEL"), default=DEFAULT_LESSON_CHAT_MODEL
+    )
     chat_model = get_chat_model(
         api_key=api_key,
         base_url=base_url,
@@ -990,10 +998,18 @@ def generate_infographic_content(lesson: dict[str, Any], user_id: int) -> dict[s
 
     from langfuse import propagate_attributes
 
-    from news_dashboard.ai_client import get_chat_model, get_prompt, langfuse_enabled, response_text
+    from news_dashboard.ai_client import (
+        get_chat_model,
+        get_prompt,
+        langfuse_enabled,
+        resolve_chat_model,
+        response_text,
+    )
     from news_dashboard.prompt_catalog import get_chat_prompt
 
-    model = os.getenv("OPENAI_LESSON_CHAT_MODEL", DEFAULT_LESSON_CHAT_MODEL)
+    model = resolve_chat_model(
+        os.getenv("OPENAI_LESSON_CHAT_MODEL"), default=DEFAULT_LESSON_CHAT_MODEL
+    )
     chat_model = get_chat_model(
         api_key=api_key,
         base_url=base_url,
@@ -1900,9 +1916,13 @@ def generate_lesson_from_url(
     if lesson is None:
         raise LessonNotFoundError
 
+    from news_dashboard.ai_client import resolve_chat_model
+
     depth = lesson["depth"]
     persona = lesson["persona"]
-    chat_model = os.getenv("OPENAI_LESSON_CHAT_MODEL", DEFAULT_LESSON_CHAT_MODEL)
+    chat_model = resolve_chat_model(
+        os.getenv("OPENAI_LESSON_CHAT_MODEL"), default=DEFAULT_LESSON_CHAT_MODEL
+    )
     run_id = agent_runs.start_run(
         database_url,
         lesson_id=lesson_id,
@@ -2172,8 +2192,12 @@ def ask_lesson_question(
     if lesson is None:
         raise LessonNotFoundError
 
+    from news_dashboard.ai_client import resolve_chat_model
+
     api_key, base_url = _lesson_chat_ai_config()
-    model = os.getenv("OPENAI_LESSON_CHAT_MODEL", DEFAULT_LESSON_CHAT_MODEL)
+    model = resolve_chat_model(
+        os.getenv("OPENAI_LESSON_CHAT_MODEL"), default=DEFAULT_LESSON_CHAT_MODEL
+    )
 
     lesson_context, source_context = _lesson_chat_context(lesson)
     from langfuse import propagate_attributes
@@ -2312,7 +2336,11 @@ def generate_personal_relevance(
         f"Recent article titles: {[item['title'] for item in recent_articles]}"
     )
     try:
-        model = os.getenv("OPENAI_LESSON_CHAT_MODEL", DEFAULT_LESSON_CHAT_MODEL)
+        from news_dashboard.ai_client import resolve_chat_model
+
+        model = resolve_chat_model(
+            os.getenv("OPENAI_LESSON_CHAT_MODEL"), default=DEFAULT_LESSON_CHAT_MODEL
+        )
         chat_model = get_chat_model(
             api_key=api_key,
             base_url=base_url,

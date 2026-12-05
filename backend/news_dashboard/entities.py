@@ -54,13 +54,13 @@ class EntitiesNotConfiguredError(Exception):
 
 
 def _entities_ai_config() -> tuple[str, str | None, str]:
-    from news_dashboard.ai_client import free_llm_config
+    from news_dashboard.ai_client import free_llm_config, resolve_chat_model
 
     api_key, base_url = free_llm_config()
     if not api_key:
         msg = "FREE_LLM_API_KEY (or OPENAI_API_KEY) is not configured"
         raise EntitiesNotConfiguredError(msg)
-    model = os.getenv("OPENAI_ENTITIES_MODEL", DEFAULT_ENTITIES_MODEL)
+    model = resolve_chat_model(os.getenv("OPENAI_ENTITIES_MODEL"), default=DEFAULT_ENTITIES_MODEL)
     return api_key, base_url, model
 
 
