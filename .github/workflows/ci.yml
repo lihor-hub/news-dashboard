@@ -835,7 +835,7 @@ jobs:
 
       # Each SBOM describes one runnable child, never the whole multi-platform index.
       - name: Generate amd64 SBOM
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: ${{ env.IMAGE }}@${{ steps.platforms.outputs.amd64_digest }}
           format: spdx-json
@@ -853,7 +853,7 @@ jobs:
           push-to-registry: true
 
       - name: Generate arm64 SBOM
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: ${{ env.IMAGE }}@${{ steps.platforms.outputs.arm64_digest }}
           format: spdx-json
@@ -1251,7 +1251,7 @@ jobs:
 
       - name: Upload Trivy scan results to GitHub Security tab
         if: ${{ !cancelled() && steps.trivy-report.outputs.exists == 'true' }}
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           sarif_file: trivy-results.sarif
           category: trivy
