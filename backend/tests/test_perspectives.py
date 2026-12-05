@@ -217,7 +217,7 @@ def test_perspectives_ai_config_uses_free_llm_key(monkeypatch: pytest.MonkeyPatc
     api_key, base_url, model = _perspectives_ai_config()
     assert api_key == "sk-free-llm"
     assert base_url == "http://gateway/v1"
-    assert model == DEFAULT_PERSPECTIVES_MODEL
+    assert model == "auto"
 
 
 def test_perspectives_ai_config_falls_back_to_openai_key(

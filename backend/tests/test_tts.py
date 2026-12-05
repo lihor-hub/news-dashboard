@@ -94,6 +94,7 @@ def test_generate_audio_raises_when_no_api_key(tmp_path: Path) -> None:
         import os
 
         os.environ.pop("OPENAI_API_KEY", None)
+        os.environ.pop("FREE_LLM_API_KEY", None)
         with pytest.raises(TTSNotConfiguredError):
             generate_audio(42, _ARTICLE, data_dir=tmp_path)
 
@@ -508,6 +509,7 @@ def test_generate_lesson_podcast_audio_raises_when_no_api_key(tmp_path: Path) ->
         import os
 
         os.environ.pop("OPENAI_API_KEY", None)
+        os.environ.pop("FREE_LLM_API_KEY", None)
         with pytest.raises(TTSNotConfiguredError):
             generate_lesson_podcast_audio(1, "Lesson Title", _LESSON_DETAIL, data_dir=tmp_path)
 
@@ -603,3 +605,76 @@ def test_generate_lesson_podcast_audio_raises_on_empty_detail(tmp_path: Path) ->
         pytest.raises(ValueError, match="no readable detail"),
     ):
         generate_lesson_podcast_audio(7, "", {}, data_dir=tmp_path)
+
+
+def test_tts_ai_config_prefers_free_llm_gateway(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FREE_LLM_API_KEY", "sk-free")
+    monkeypatch.setenv("FREE_LLM_BASE_URL", "https://llm.example/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+
+    api_key, base_url = _tts_ai_config()
+
+    assert api_key == "sk-free"
+    assert base_url == "https://llm.example/v1"
+
+
+def test_generate_audio_routes_to_free_llm_gateway_with_auto_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mock_response = MagicMock()
+
+    def fake_stream(path: Path) -> None:
+        path.write_bytes(b"free-mp3")
+
+    mock_response.stream_to_file.side_effect = fake_stream
+    mock_response.__enter__ = MagicMock(return_value=mock_response)
+    mock_response.__exit__ = MagicMock(return_value=False)
+
+    mock_client = MagicMock()
+    mock_client.audio.speech.with_streaming_response.create.return_value = mock_response
+
+    monkeypatch.setenv("FREE_LLM_API_KEY", "sk-free")
+    monkeypatch.setenv("FREE_LLM_BASE_URL", "https://llm.example/v1")
+    monkeypatch.delenv("FREE_LLM_TTS_MODEL", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    with patch("openai.OpenAI", return_value=mock_client) as mock_factory:
+        path = generate_audio(99, _ARTICLE, data_dir=tmp_path)
+
+    assert path.read_bytes() == b"free-mp3"
+    mock_factory.assert_called_once_with(
+        api_key="sk-free", base_url="https://llm.example/v1", timeout=120.0
+    )
+    call_kwargs = mock_client.audio.speech.with_streaming_response.create.call_args.kwargs
+    assert call_kwargs["model"] == "auto"
+    assert call_kwargs["voice"] == "alloy"
+
+
+def test_generate_podcast_audio_routes_to_free_llm_gateway_with_auto_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mock_response = MagicMock()
+    mock_response.stream_to_file.side_effect = lambda path: path.write_bytes(b"chunk")
+    mock_response.__enter__ = MagicMock(return_value=mock_response)
+    mock_response.__exit__ = MagicMock(return_value=False)
+
+    mock_client = MagicMock()
+    mock_client.audio.speech.with_streaming_response.create.return_value = mock_response
+
+    monkeypatch.setenv("FREE_LLM_API_KEY", "sk-free")
+    monkeypatch.setenv("FREE_LLM_BASE_URL", "https://llm.example/v1")
+    monkeypatch.delenv("FREE_LLM_TTS_MODEL", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    script = [{"speaker": "Alex", "voice": "onyx", "text": "Hello"}]
+    with patch("openai.OpenAI", return_value=mock_client) as mock_factory:
+        path = generate_podcast_audio(555, script, data_dir=tmp_path)
+
+    assert path.read_bytes() == b"chunk"
+    mock_factory.assert_called_once_with(
+        api_key="sk-free", base_url="https://llm.example/v1", timeout=120.0
+    )
+    call_kwargs = mock_client.audio.speech.with_streaming_response.create.call_args.kwargs
+    assert call_kwargs["model"] == "auto"
+    assert call_kwargs["voice"] == "onyx"

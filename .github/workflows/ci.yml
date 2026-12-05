@@ -952,6 +952,10 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           FREE_LLM_API_KEY: ${{ secrets.FREE_LLM_API_KEY }}
           FREE_LLM_BASE_URL: ${{ vars.FREE_LLM_BASE_URL }}
+          FREE_LLM_MODEL: ${{ vars.FREE_LLM_MODEL }}
+          FREE_LLM_EMBEDDING_MODEL: ${{ vars.FREE_LLM_EMBEDDING_MODEL }}
+          FREE_LLM_TTS_MODEL: ${{ vars.FREE_LLM_TTS_MODEL }}
+          AI_OPENAI_FALLBACK_ENABLED: ${{ vars.AI_OPENAI_FALLBACK_ENABLED }}
           OPENAI_BRIEFING_MODEL: ${{ vars.OPENAI_BRIEFING_MODEL }}
           LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
           LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
@@ -1065,6 +1069,18 @@ jobs:
           fi
           if [ -n "$FREE_LLM_BASE_URL" ]; then
             ai_helm_args+=(--set-string "app.ai.freeLlmBaseUrl=$FREE_LLM_BASE_URL")
+          fi
+          if [ -n "$FREE_LLM_MODEL" ]; then
+            ai_helm_args+=(--set-string "app.ai.freeLlmModel=$FREE_LLM_MODEL")
+          fi
+          if [ -n "$FREE_LLM_EMBEDDING_MODEL" ]; then
+            ai_helm_args+=(--set-string "app.ai.freeLlmEmbeddingModel=$FREE_LLM_EMBEDDING_MODEL")
+          fi
+          if [ -n "$FREE_LLM_TTS_MODEL" ]; then
+            ai_helm_args+=(--set-string "app.ai.freeLlmTtsModel=$FREE_LLM_TTS_MODEL")
+          fi
+          if [ "$AI_OPENAI_FALLBACK_ENABLED" = "true" ]; then
+            ai_helm_args+=(--set "app.ai.openaiFallbackEnabled=true")
           fi
           if [ -n "$OPENAI_BRIEFING_MODEL" ]; then
             ai_helm_args+=(--set-string "app.ai.briefingModel=$OPENAI_BRIEFING_MODEL")

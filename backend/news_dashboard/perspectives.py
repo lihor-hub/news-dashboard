@@ -72,13 +72,15 @@ def _build_text(article: dict[str, Any], related: list[dict[str, Any]]) -> str:
 
 def _perspectives_ai_config() -> tuple[str, str | None, str]:
     """Resolve (api_key, base_url, model) for perspective analysis via the free LLM gateway."""
-    from news_dashboard.ai_client import free_llm_config
+    from news_dashboard.ai_client import free_llm_config, resolve_chat_model
 
     api_key, base_url = free_llm_config()
     if not api_key:
         msg = "FREE_LLM_API_KEY (or OPENAI_API_KEY) is not configured"
         raise PerspectivesNotConfiguredError(msg)
-    model = os.getenv("OPENAI_PERSPECTIVES_MODEL", DEFAULT_PERSPECTIVES_MODEL)
+    model = resolve_chat_model(
+        os.getenv("OPENAI_PERSPECTIVES_MODEL"), default=DEFAULT_PERSPECTIVES_MODEL
+    )
     return api_key, base_url, model
 
 

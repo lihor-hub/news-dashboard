@@ -112,13 +112,13 @@ def goal_alignment_adjustment(
 
 
 def _quiz_ai_config() -> tuple[str, str | None, str]:
-    from news_dashboard.ai_client import free_llm_config
+    from news_dashboard.ai_client import free_llm_config, resolve_chat_model
 
     api_key, base_url = free_llm_config()
     if not api_key:
         msg = "FREE_LLM_API_KEY (or OPENAI_API_KEY) is not configured"
         raise RuntimeError(msg)
-    model = os.getenv("OPENAI_QUIZ_MODEL", DEFAULT_QUIZ_MODEL)
+    model = resolve_chat_model(os.getenv("OPENAI_QUIZ_MODEL"), default=DEFAULT_QUIZ_MODEL)
     return api_key, base_url, model
 
 

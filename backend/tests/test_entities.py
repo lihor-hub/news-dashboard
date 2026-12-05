@@ -747,3 +747,22 @@ def test_knowledge_graph_uses_graph_store_for_visible_article_ids(pg_clean: str)
     assert calls[0]["days"] == 14
     assert calls[0]["max_nodes"] == 5
     assert {article["id"] for article in calls[0]["articles"]} == {visible_id, pending_id}
+
+
+def test_extract_entities_uses_auto_model_when_free_llm_gateway_configured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FREE_LLM_API_KEY", "sk-free")
+    monkeypatch.setenv("FREE_LLM_BASE_URL", "https://llm.example/v1")
+    monkeypatch.delenv("OPENAI_ENTITIES_MODEL", raising=False)
+    monkeypatch.delenv("FREE_LLM_MODEL", raising=False)
+
+    with patch(
+        "news_dashboard.ai_client.get_chat_model",
+        return_value=_mock_llm('[{"name": "OpenAI", "type": "org"}]'),
+    ) as get_model:
+        entities = extract_entities({"title": "Title", "summary": "Summary"})
+
+    assert entities == [{"name": "OpenAI", "type": "org"}]
+    assert get_model.call_args.kwargs["model"] == "auto"
+    assert get_model.call_args.kwargs["base_url"] == "https://llm.example/v1"

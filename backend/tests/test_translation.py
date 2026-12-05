@@ -170,3 +170,36 @@ def test_fetch_and_cache_body_translates_non_english(pg_clean: str) -> None:
     assert db_row["original_body"] == "日本語の本文"
     assert db_row["detected_lang"] == "ja"
     assert db_row["original_title"] == "日本語タイトル"
+
+
+def test_translation_uses_auto_model_when_free_llm_gateway_configured() -> None:
+    content = (
+        '{"detected_lang": "ja", "translated_title": "Translated Title", '
+        '"translated_summary": "Translated Summary", "needs_translation": true}'
+    )
+    model: RunnableLambda[Any, AIMessage] = RunnableLambda(lambda _v: AIMessage(content=content))
+    body_model: RunnableLambda[Any, AIMessage] = RunnableLambda(
+        lambda _v: AIMessage(content="Translated Body")
+    )
+
+    with (
+        patch.dict(
+            "os.environ",
+            {
+                "FREE_LLM_API_KEY": "sk-free",
+                "FREE_LLM_BASE_URL": "https://llm.example/v1",
+            },
+            clear=True,
+        ),
+        patch(
+            "news_dashboard.ai_client.get_chat_model", side_effect=[model, body_model]
+        ) as get_model,
+    ):
+        detect_and_translate_article("日本語タイトル", "日本語サマリー", "ja")
+        translate_body("日本語の本文", "ja")
+
+    assert [call.kwargs["model"] for call in get_model.call_args_list] == ["auto", "auto"]
+    assert [call.kwargs["base_url"] for call in get_model.call_args_list] == [
+        "https://llm.example/v1",
+        "https://llm.example/v1",
+    ]

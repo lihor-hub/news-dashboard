@@ -390,3 +390,23 @@ def test_research_budget_enforces_model_and_runtime_limits(
     expired = _ResearchBudget(deadline=9.0)
     with pytest.raises(ResearchBudgetError, match="runtime"):
         expired.claim_search()
+
+
+def test_enrichment_model_configs_do_not_fall_back_to_openai_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from news_dashboard.briefing_email.enrichment import _model_configs
+
+    monkeypatch.setenv("FREE_LLM_API_KEY", "sk-free")
+    monkeypatch.setenv("FREE_LLM_BASE_URL", "https://llm.example/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai")
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("AI_OPENAI_FALLBACK_ENABLED", raising=False)
+
+    assert _model_configs() == [("sk-free", "https://llm.example/v1")]
+
+    monkeypatch.setenv("AI_OPENAI_FALLBACK_ENABLED", "true")
+    assert _model_configs() == [
+        ("sk-free", "https://llm.example/v1"),
+        ("sk-openai", None),
+    ]

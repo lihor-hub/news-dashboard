@@ -606,3 +606,61 @@ def test_ask_includes_bounded_graph_context(
     assert "Knowledge graph:" in captured["prompt"]
     assert "OpenAI led by Sam Altman" in captured["prompt"]
     assert "articles [1]" in captured["prompt"]
+
+
+def test_embeddings_ai_config_uses_auto_model_for_free_llm_gateway(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FREE_LLM_API_KEY", "sk-free")
+    monkeypatch.setenv("FREE_LLM_BASE_URL", "https://llm.example/v1")
+    monkeypatch.delenv("OPENAI_EMBEDDING_MODEL", raising=False)
+    monkeypatch.delenv("FREE_LLM_EMBEDDING_MODEL", raising=False)
+
+    api_key, base_url, model = embeddings_mod._embeddings_ai_config()
+
+    assert api_key == "sk-free"
+    assert base_url == "https://llm.example/v1"
+    assert model == "auto"
+
+
+def test_embed_passes_schema_dimensions(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    class _RecordingEmbeddings:
+        def create(self, **kwargs: Any) -> _FakeEmbeddingResponse:
+            captured.update(kwargs)
+            return _FakeEmbeddingResponse()
+
+    monkeypatch.setattr(
+        embeddings_mod, "_embeddings_ai_config", lambda: ("key", "https://llm.example/v1", "auto")
+    )
+    monkeypatch.setattr(
+        "news_dashboard.ai_client.get_chat_client",
+        lambda **_: _FakeClient(_RecordingEmbeddings()),
+    )
+
+    vector = _embed("hello world")
+
+    assert len(vector) == EMBEDDING_DIMENSIONS
+    assert captured["model"] == "auto"
+    assert captured["dimensions"] == EMBEDDING_DIMENSIONS
+
+
+def test_answer_uses_auto_model_for_free_llm_gateway(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+    monkeypatch.setenv("FREE_LLM_API_KEY", "sk-free")
+    monkeypatch.setenv("FREE_LLM_BASE_URL", "https://llm.example/v1")
+    monkeypatch.delenv("OPENAI_ANSWER_MODEL", raising=False)
+    monkeypatch.delenv("FREE_LLM_MODEL", raising=False)
+    monkeypatch.setattr(
+        "news_dashboard.ai_client.get_chat_model",
+        lambda **kwargs: (
+            captured.update(kwargs) or RunnableLambda(lambda _value: AIMessage(content="ok"))
+        ),
+    )
+
+    result = embeddings_mod._answer("system", "user")
+
+    assert result == "ok"
+    assert captured["model"] == "auto"
+    assert captured["base_url"] == "https://llm.example/v1"

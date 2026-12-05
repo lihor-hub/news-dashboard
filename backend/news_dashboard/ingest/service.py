@@ -729,10 +729,11 @@ def _media_summary(title: str, description: str, entry: dict[str, Any]) -> str:
                 get_chat_model,
                 get_prompt,
                 langfuse_enabled,
+                resolve_chat_model,
                 response_text,
             )
 
-            model = os.getenv("OPENAI_BRIEFING_MODEL", "gpt-4o-mini")
+            model = resolve_chat_model(os.getenv("OPENAI_BRIEFING_MODEL"), default="gpt-4o-mini")
             chat_model = get_chat_model(
                 api_key=api_key,
                 base_url=base_url,
@@ -804,7 +805,7 @@ def detect_and_translate_article(
     if not is_non_eng:
         return title, summary, "en", None
 
-    from news_dashboard.ai_client import free_llm_config
+    from news_dashboard.ai_client import free_llm_config, resolve_chat_model
 
     api_key, base_url = free_llm_config()
     if not api_key:
@@ -814,7 +815,7 @@ def detect_and_translate_article(
         chat_model = get_chat_model(
             api_key=api_key,
             base_url=base_url,
-            model="gpt-4o-mini",
+            model=resolve_chat_model(default="gpt-4o-mini"),
             max_tokens=1024,
             temperature=0.0,
             response_format={"type": "json_object"},

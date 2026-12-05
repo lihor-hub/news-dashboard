@@ -279,6 +279,7 @@ def test_safe_provider_observations_record_primary_failure_and_fallback(
     fallback.embeddings.create.return_value = response
     clients = iter((primary, fallback))
     monkeypatch.setenv("OPENAI_API_KEY", "fallback-secret")
+    monkeypatch.setenv("AI_OPENAI_FALLBACK_ENABLED", "true")
     monkeypatch.setattr(ai_client, "langfuse_enabled", lambda: True)
     monkeypatch.setattr(ai_client, "_client", lambda: langfuse)
     monkeypatch.setattr(ai_client, "get_openai_client", lambda **_kwargs: next(clients))
@@ -623,7 +624,16 @@ def _ok_client(result: object) -> MagicMock:
 
 
 def _clear_ai_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    for var in ("FREE_LLM_API_KEY", "FREE_LLM_BASE_URL", "OPENAI_API_KEY", "OPENAI_BASE_URL"):
+    for var in (
+        "FREE_LLM_API_KEY",
+        "FREE_LLM_BASE_URL",
+        "FREE_LLM_MODEL",
+        "FREE_LLM_EMBEDDING_MODEL",
+        "FREE_LLM_TTS_MODEL",
+        "AI_OPENAI_FALLBACK_ENABLED",
+        "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
+    ):
         monkeypatch.delenv(var, raising=False)
 
 
@@ -670,6 +680,7 @@ def test_get_chat_model_preserves_free_provider_fallback(
 
     _clear_ai_env(monkeypatch)
     monkeypatch.setenv("OPENAI_API_KEY", "oa-key")
+    monkeypatch.setenv("AI_OPENAI_FALLBACK_ENABLED", "true")
 
     class _UpstreamError(OpenAIError):
         pass
@@ -710,6 +721,7 @@ def test_get_chat_model_preserves_generation_settings_on_lazy_fallback(
 
     _clear_ai_env(monkeypatch)
     monkeypatch.setenv("OPENAI_API_KEY", "oa-key")
+    monkeypatch.setenv("AI_OPENAI_FALLBACK_ENABLED", "true")
 
     primary = RunnableLambda(lambda _input: (_ for _ in ()).throw(OpenAIError("gateway down")))
     fallback: RunnableLambda[str, AIMessage] = RunnableLambda(
@@ -782,6 +794,7 @@ def test_get_chat_client_falls_back_to_openai_on_chat_error(
     monkeypatch.setenv("FREE_LLM_API_KEY", "free-key")
     monkeypatch.setenv("FREE_LLM_BASE_URL", "http://gw/v1")
     monkeypatch.setenv("OPENAI_API_KEY", "oa-key")
+    monkeypatch.setenv("AI_OPENAI_FALLBACK_ENABLED", "true")
 
     primary = _raising_client(_UpstreamError("gateway down"))
     fallback = _ok_client("fallback-result")
@@ -812,6 +825,7 @@ def test_get_chat_client_falls_back_to_openai_on_embedding_error(
     _clear_ai_env(monkeypatch)
     monkeypatch.setenv("FREE_LLM_API_KEY", "free-key")
     monkeypatch.setenv("OPENAI_API_KEY", "oa-key")
+    monkeypatch.setenv("AI_OPENAI_FALLBACK_ENABLED", "true")
 
     primary = _raising_client(_UpstreamError("gateway down"))
     fallback = _ok_client("embedding-result")
@@ -894,4 +908,126 @@ def test_get_chat_client_happy_path_builds_one_client(
         result: object = client.chat.completions.create(model="m", messages=[])
 
     assert result == "primary-result"
+    assert factory.call_count == 1
+
+
+@pytest.mark.usefixtures("_no_langfuse")
+def test_openai_fallback_disabled_by_default_and_parses_truthy_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from news_dashboard.ai_client import openai_fallback_enabled
+
+    _clear_ai_env(monkeypatch)
+    assert openai_fallback_enabled() is False
+
+    for truthy in ("1", "true", "TRUE", "yes", "on"):
+        monkeypatch.setenv("AI_OPENAI_FALLBACK_ENABLED", truthy)
+        assert openai_fallback_enabled() is True
+
+    for falsy in ("0", "false", "no", "off", ""):
+        monkeypatch.setenv("AI_OPENAI_FALLBACK_ENABLED", falsy)
+        assert openai_fallback_enabled() is False
+
+
+@pytest.mark.usefixtures("_no_langfuse")
+def test_model_resolvers_default_to_auto_when_free_llm_gateway_configured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from news_dashboard.ai_client import (
+        resolve_chat_model,
+        resolve_embedding_model,
+        resolve_tts_model,
+        using_free_llm_gateway,
+    )
+
+    _clear_ai_env(monkeypatch)
+    assert using_free_llm_gateway() is False
+    assert resolve_chat_model() == "gpt-4o-mini"
+    assert resolve_chat_model(default="gpt-4o") == "gpt-4o"
+    assert resolve_embedding_model() == "text-embedding-3-small"
+    assert resolve_tts_model() == "tts-1"
+    assert resolve_tts_model(default="gpt-4o-mini-tts") == "gpt-4o-mini-tts"
+
+    monkeypatch.setenv("FREE_LLM_BASE_URL", "https://llm.example/v1")
+    assert using_free_llm_gateway() is True
+    assert resolve_chat_model() == "auto"
+    assert resolve_chat_model(default="gpt-4o") == "auto"
+    assert resolve_embedding_model() == "auto"
+    assert resolve_tts_model() == "auto"
+    assert resolve_tts_model(default="gpt-4o-mini-tts") == "auto"
+
+    # Global FREE_LLM_* overrides take precedence over "auto"
+    monkeypatch.setenv("FREE_LLM_MODEL", "gemini-flash")
+    monkeypatch.setenv("FREE_LLM_EMBEDDING_MODEL", "gemini-embed")
+    monkeypatch.setenv("FREE_LLM_TTS_MODEL", "kokoro-tts")
+    assert resolve_chat_model() == "gemini-flash"
+    assert resolve_embedding_model() == "gemini-embed"
+    assert resolve_tts_model() == "kokoro-tts"
+
+    # Per-feature override wins over global FREE_LLM_*
+    assert resolve_chat_model("custom-chat") == "custom-chat"
+    assert resolve_embedding_model("custom-embed") == "custom-embed"
+    assert resolve_tts_model("custom-tts") == "custom-tts"
+
+
+@pytest.mark.usefixtures("_no_langfuse")
+def test_get_chat_model_does_not_fall_back_to_openai_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import patch
+
+    from langchain_core.runnables import RunnableLambda
+    from openai import OpenAIError
+
+    _clear_ai_env(monkeypatch)
+    monkeypatch.setenv("FREE_LLM_API_KEY", "free-key")
+    monkeypatch.setenv("FREE_LLM_BASE_URL", "https://llm.example/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "oa-key")
+
+    class _UpstreamError(OpenAIError):
+        pass
+
+    def fail_primary(_input: object) -> AIMessage:
+        msg = "gateway error"
+        raise _UpstreamError(msg)
+
+    primary = RunnableLambda(fail_primary)
+    with patch("langchain_openai.ChatOpenAI", side_effect=[primary]) as constructor:
+        model = get_chat_model(
+            api_key="free-key",
+            base_url="https://llm.example/v1",
+            model="auto",
+        )
+        with pytest.raises(_UpstreamError, match="gateway error"):
+            model.invoke("hello")
+
+    assert constructor.call_count == 1
+
+
+@pytest.mark.usefixtures("_no_langfuse")
+def test_get_chat_client_does_not_fall_back_to_openai_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import patch
+
+    from openai import OpenAIError
+
+    from news_dashboard.ai_client import get_chat_client
+
+    class _UpstreamError(OpenAIError):
+        pass
+
+    _clear_ai_env(monkeypatch)
+    monkeypatch.setenv("FREE_LLM_API_KEY", "free-key")
+    monkeypatch.setenv("FREE_LLM_BASE_URL", "https://llm.example/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "oa-key")
+
+    primary = _raising_client(_UpstreamError("gateway error"))
+    with patch("news_dashboard.ai_client.get_openai_client", side_effect=[primary]) as factory:
+        client = get_chat_client(api_key="free-key", base_url="https://llm.example/v1")
+        with pytest.raises(_UpstreamError, match="gateway error"):
+            client.chat.completions.create(model="auto", messages=[])
+        with pytest.raises(_UpstreamError, match="gateway error"):
+            client.embeddings.create(model="auto", input="x")
+
     assert factory.call_count == 1

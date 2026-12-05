@@ -77,13 +77,13 @@ def _ai_extract_body(url: str, *, user_id: int | None = None) -> tuple[str, str]
     Returns (text, 'ok') on success or ('', 'error') if no API key is
     configured, the HTTP fetch fails, or the AI call fails.
     """
-    from news_dashboard.ai_client import free_llm_config
+    from news_dashboard.ai_client import free_llm_config, resolve_chat_model
 
     api_key, base_url = free_llm_config()
     if not api_key:
         return "", "error"
 
-    model = os.getenv("OPENAI_BRIEFING_MODEL", _AI_MODEL)
+    model = resolve_chat_model(os.getenv("OPENAI_BRIEFING_MODEL"), default=_AI_MODEL)
 
     try:
         html = _fetch_capped_html(url, byte_cap=_AI_FETCH_BYTE_CAP)[:_AI_HTML_LIMIT]
@@ -641,7 +641,12 @@ def translate_body(body: str, from_lang: str) -> str:
         from langchain_core.prompts import ChatPromptTemplate
         from langfuse import propagate_attributes
 
-        from news_dashboard.ai_client import get_chat_model, langfuse_enabled, response_text
+        from news_dashboard.ai_client import (
+            get_chat_model,
+            langfuse_enabled,
+            resolve_chat_model,
+            response_text,
+        )
 
         prompt = (
             f"You are a translation assistant. Translate the following body text from "
@@ -652,7 +657,7 @@ def translate_body(body: str, from_lang: str) -> str:
         chat_model = get_chat_model(
             api_key=api_key,
             base_url=base_url,
-            model="gpt-4o-mini",
+            model=resolve_chat_model(default=_AI_MODEL),
             max_tokens=2048,
             temperature=0.0,
         )

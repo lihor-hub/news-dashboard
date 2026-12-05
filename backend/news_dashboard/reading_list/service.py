@@ -266,13 +266,15 @@ def fetch_metadata_for_item(item_id: int, *, database_url: str | None = None) ->
 
 
 def _summary_ai_config() -> tuple[str, str | None, str]:
-    from news_dashboard.ai_client import free_llm_config
+    from news_dashboard.ai_client import free_llm_config, resolve_chat_model
 
     api_key, base_url = free_llm_config()
     if not api_key:
         message = "FREE_LLM_API_KEY (or OPENAI_API_KEY) is not configured"
         raise ReadingListSummaryNotConfiguredError(message)
-    model = os.getenv("OPENAI_READING_LIST_SUMMARY_MODEL", DEFAULT_SUMMARY_MODEL)
+    model = resolve_chat_model(
+        os.getenv("OPENAI_READING_LIST_SUMMARY_MODEL"), default=DEFAULT_SUMMARY_MODEL
+    )
     return api_key, base_url, model
 
 

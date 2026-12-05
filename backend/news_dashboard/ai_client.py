@@ -38,6 +38,8 @@ type PromptFallback = str | list[PromptMessage]
 type PromptType = Literal["text", "chat"]
 _DEFAULT_AI_REQUEST_TIMEOUT_SECONDS = 30.0
 _DEFAULT_AI_TTS_TIMEOUT_SECONDS = 120.0
+DEFAULT_FREE_LLM_MODEL = "auto"
+_TRUTHY_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
 
 
 @dataclass(frozen=True)
@@ -184,7 +186,7 @@ def strip_markdown_fence(text: str) -> str:
 
 
 def openai_config() -> tuple[str, str | None]:
-    """Return (api_key, base_url) for real-OpenAI-only features (TTS audio, body extraction).
+    """Return (api_key, base_url) for the direct OpenAI endpoint.
 
     Uses ``OPENAI_API_KEY`` and ``OPENAI_BASE_URL``. The key may be an empty
     string when unconfigured — callers that require it must check and raise.
@@ -192,8 +194,69 @@ def openai_config() -> tuple[str, str | None]:
     return os.getenv("OPENAI_API_KEY", ""), os.getenv("OPENAI_BASE_URL") or None
 
 
+def using_free_llm_gateway() -> bool:
+    """Return True when the free LLM gateway base URL is configured."""
+    return bool((os.getenv("FREE_LLM_BASE_URL") or "").strip())
+
+
+def openai_fallback_enabled() -> bool:
+    """Return True only when runtime fallback to direct OpenAI is explicitly enabled.
+
+    Fallback is disabled by default so deployments configured with
+    ``FREE_LLM_BASE_URL`` never silently spill over onto a paid/exhausted
+    ``OPENAI_API_KEY`` when the free gateway returns an error.
+    """
+    raw = (os.getenv("AI_OPENAI_FALLBACK_ENABLED") or "").strip().lower()
+    return raw in _TRUTHY_ENV_VALUES
+
+
+def _resolve_model(
+    override: str | None,
+    free_llm_override: str | None,
+    default: str,
+) -> str:
+    if override is not None and override.strip():
+        return override.strip()
+    if free_llm_override is not None and free_llm_override.strip():
+        return free_llm_override.strip()
+    if using_free_llm_gateway():
+        return DEFAULT_FREE_LLM_MODEL
+    return default
+
+
+def resolve_chat_model(override: str | None = None, *, default: str = "gpt-4o-mini") -> str:
+    """Resolve the chat model name for the active AI provider.
+
+    Precedence: explicit per-feature *override* > ``FREE_LLM_MODEL`` >
+    ``"auto"`` when ``FREE_LLM_BASE_URL`` is set > *default*.
+    """
+    return _resolve_model(override, os.getenv("FREE_LLM_MODEL"), default)
+
+
+def resolve_embedding_model(
+    override: str | None = None,
+    *,
+    default: str = "text-embedding-3-small",
+) -> str:
+    """Resolve the embedding model name for the active AI provider.
+
+    Precedence: explicit per-feature *override* > ``FREE_LLM_EMBEDDING_MODEL`` >
+    ``"auto"`` when ``FREE_LLM_BASE_URL`` is set > *default*.
+    """
+    return _resolve_model(override, os.getenv("FREE_LLM_EMBEDDING_MODEL"), default)
+
+
+def resolve_tts_model(override: str | None = None, *, default: str = "tts-1") -> str:
+    """Resolve the TTS model name for the active AI provider.
+
+    Precedence: explicit per-feature *override* > ``FREE_LLM_TTS_MODEL`` >
+    ``"auto"`` when ``FREE_LLM_BASE_URL`` is set > *default*.
+    """
+    return _resolve_model(override, os.getenv("FREE_LLM_TTS_MODEL"), default)
+
+
 def free_llm_config() -> tuple[str, str | None]:
-    """Return (api_key, base_url) for the free LLM gateway (chat, embeddings, etc.).
+    """Return (api_key, base_url) for the free LLM gateway (chat, embeddings, TTS).
 
     Uses ``FREE_LLM_API_KEY`` / ``FREE_LLM_BASE_URL`` first, falling back to
     ``OPENAI_API_KEY`` / ``OPENAI_BASE_URL`` so a single-key setup still works.
@@ -248,7 +311,7 @@ def get_chat_model(
     response_format: dict[str, str] | None = None,
     timeout_seconds: float | None = None,
 ) -> Runnable[LanguageModelInput, AIMessage]:
-    """Return a LangChain chat model with the existing OpenAI fallback semantics."""
+    """Return a LangChain chat model with opt-in OpenAI fallback semantics."""
     from langchain_core.runnables import RunnableConfig, RunnableLambda
     from langchain_openai import ChatOpenAI
     from openai import OpenAIError
@@ -268,6 +331,8 @@ def get_chat_model(
         kwargs["model_kwargs"] = {"response_format": response_format}
     primary = ChatOpenAI(**kwargs)
 
+    if not openai_fallback_enabled():
+        return primary
     openai_key, openai_base = openai_config()
     if not openai_key or (openai_key, openai_base) == (api_key, base_url):
         return primary
@@ -532,12 +597,12 @@ def get_chat_client(
     """Return a chat/embedding client that prefers the free LLM gateway.
 
     *api_key* / *base_url* are the primary (free LLM) credentials, as resolved by
-    :func:`free_llm_config`. When a distinct, configured OpenAI endpoint exists —
-    a non-empty ``OPENAI_API_KEY`` whose ``(key, base_url)`` differs from the
-    primary — any chat or embedding request that raises ``openai.OpenAIError`` is
-    retried once against OpenAI with the same model and arguments. For single-key
-    setups, where the free config already *is* the OpenAI endpoint, no fallback
-    is attempted and errors propagate unchanged.
+    :func:`free_llm_config`. When :func:`openai_fallback_enabled` is True and a
+    distinct, configured OpenAI endpoint exists — a non-empty ``OPENAI_API_KEY``
+    whose ``(key, base_url)`` differs from the primary — any chat or embedding
+    request that raises ``openai.OpenAIError`` is retried once against OpenAI
+    with the same model and arguments. By default fallback is disabled so errors
+    from the free LLM gateway propagate without silently billing OpenAI.
 
     The returned object is API-compatible with ``openai.OpenAI`` for the
     ``chat.completions.create`` and ``embeddings.create`` calls made through it.
@@ -549,10 +614,11 @@ def get_chat_client(
     if not enable_tracing:
         client_kwargs["enable_tracing"] = False
     primary = get_openai_client(**client_kwargs)
-    openai_key, openai_base = openai_config()
     fallback: tuple[str, str | None, float | None, bool] | None = None
-    if openai_key and (openai_key, openai_base) != (api_key, base_url):
-        fallback = (openai_key, openai_base, timeout_seconds, enable_tracing)
+    if openai_fallback_enabled():
+        openai_key, openai_base = openai_config()
+        if openai_key and (openai_key, openai_base) != (api_key, base_url):
+            fallback = (openai_key, openai_base, timeout_seconds, enable_tracing)
     return cast("OpenAI", _FallbackClient(primary, fallback, safe_observation))
 
 

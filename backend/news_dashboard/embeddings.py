@@ -97,7 +97,7 @@ def embedding_text(
 
 def _embeddings_ai_config() -> tuple[str, str | None, str]:
     """Resolve the (api_key, base_url, model) for embedding generation via the free LLM gateway."""
-    from news_dashboard.ai_client import free_llm_config
+    from news_dashboard.ai_client import free_llm_config, resolve_embedding_model
 
     api_key, base_url = free_llm_config()
     if not api_key:
@@ -106,7 +106,9 @@ def _embeddings_ai_config() -> tuple[str, str | None, str]:
             "generate article embeddings. Set it in the app environment."
         )
         raise MissingAICredentialsError(msg)
-    model = os.getenv("OPENAI_EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL)
+    model = resolve_embedding_model(
+        os.getenv("OPENAI_EMBEDDING_MODEL"), default=DEFAULT_EMBEDDING_MODEL
+    )
     return api_key, base_url, model
 
 
@@ -134,6 +136,7 @@ def _embed(
     rate-limiting us" from other failures (e.g. bad credentials).
     """
     from news_dashboard.ai_client import SafeAIObservation, get_chat_client, trace_params
+    from news_dashboard.db import EMBEDDING_DIMENSIONS
 
     api_key, base_url, model = _embeddings_ai_config()
     client_kwargs: dict[str, Any] = {"api_key": api_key, "base_url": base_url}
@@ -154,6 +157,7 @@ def _embed(
             response = client.embeddings.create(
                 model=model,
                 input=text,
+                dimensions=EMBEDDING_DIMENSIONS,
                 **(
                     trace_params("article-embedding", tags=["embedding"], user_id="system")
                     if trace_content
@@ -196,12 +200,13 @@ def _answer(
         free_llm_config,
         get_chat_client,
         get_chat_model,
+        resolve_chat_model,
     )
 
     api_key, base_url = free_llm_config()
     if not api_key:
         _require_env("FREE_LLM_API_KEY", "use Ask AI")
-    model_name = os.getenv("OPENAI_ANSWER_MODEL", DEFAULT_ANSWER_MODEL)
+    model_name = resolve_chat_model(os.getenv("OPENAI_ANSWER_MODEL"), default=DEFAULT_ANSWER_MODEL)
     if not trace_content:
         client = get_chat_client(
             api_key=api_key,

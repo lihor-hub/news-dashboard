@@ -186,7 +186,7 @@ def test_answer_uses_free_llm_key_and_base_url(monkeypatch: pytest.MonkeyPatch) 
     mock_factory.assert_called_once_with(
         api_key="sk-free-llm",
         base_url="http://free-gw:9130/v1",
-        model=DEFAULT_ANSWER_MODEL,
+        model="auto",
     )
 
 

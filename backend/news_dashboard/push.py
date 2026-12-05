@@ -115,6 +115,7 @@ def generate_push_hook(briefing: dict[str, Any]) -> str:
             free_llm_config,
             get_chat_model,
             langfuse_enabled,
+            resolve_chat_model,
             response_text,
         )
 
@@ -122,7 +123,7 @@ def generate_push_hook(briefing: dict[str, Any]) -> str:
         if not api_key:
             return fallback
 
-        model = os.getenv("OPENAI_BRIEFING_MODEL", "gpt-4o-mini")
+        model = resolve_chat_model(os.getenv("OPENAI_BRIEFING_MODEL"), default="gpt-4o-mini")
 
         if headlines:
             headline_block = "\n".join(f"- {h}" for h in headlines)
@@ -190,6 +191,7 @@ def generate_recap_push_hook(recap: dict[str, Any]) -> str:
             free_llm_config,
             get_chat_model,
             langfuse_enabled,
+            resolve_chat_model,
             response_text,
         )
 
@@ -197,7 +199,7 @@ def generate_recap_push_hook(recap: dict[str, Any]) -> str:
         if not api_key:
             return fallback
 
-        model = os.getenv("OPENAI_BRIEFING_MODEL", "gpt-4o-mini")
+        model = resolve_chat_model(os.getenv("OPENAI_BRIEFING_MODEL"), default="gpt-4o-mini")
 
         prompt = (
             "Write a single encouraging mobile push notification hook (max 20 words) "

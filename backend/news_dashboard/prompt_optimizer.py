@@ -191,8 +191,14 @@ def optimize_prompt(
     when there is nothing to learn from (no negative feedback) or Langfuse is
     unavailable.
     """
+    from news_dashboard.ai_client import resolve_chat_model
+
     resolved_model = (
-        model if model is not None else os.getenv("OPENAI_OPTIMIZER_MODEL", DEFAULT_OPTIMIZER_MODEL)
+        model
+        if model is not None
+        else resolve_chat_model(
+            os.getenv("OPENAI_OPTIMIZER_MODEL"), default=DEFAULT_OPTIMIZER_MODEL
+        )
     )
     examples = collect_negative_examples(score_name=score_name, days=days, limit=max_examples)
     if not examples:
