@@ -17,7 +17,11 @@ from typing import Any
 
 from news_dashboard.body_fetch import get_article
 from news_dashboard.db import connect, init_db
-from news_dashboard.embeddings import parse_vector
+from news_dashboard.embeddings import (
+    active_embedding_model,
+    parse_vector,
+    uses_legacy_embedding_column,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -391,38 +395,52 @@ def load_recent_embedded_articles(
     days: int = 7,
     limit: int = _MAX_ARTICLES,
     database_url: str | None = None,
+    *,
+    model: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Load recent articles that have an embedding, scoped to the user's visible sources.
+    """Load recent articles that have an embedding for the active model, scoped to visible sources.
 
     Returns dicts with keys: id, title, url, summary, category, embedding_vec.
     """
+    target_model = active_embedding_model(model)
+    legacy = uses_legacy_embedding_column(target_model)
     init_db(database_url=database_url)
+
+    emb_join = (
+        ""
+        if legacy
+        else "JOIN article_embeddings ae ON ae.article_id = a.id AND ae.model = %(embedding_model)s"
+    )
+    vec_col = "a.embedding_vec" if legacy else "ae.embedding_vec AS embedding_vec"
+    non_null_cond = "AND a.embedding_vec IS NOT NULL" if legacy else ""
 
     with connect(database_url=database_url) as conn:
         if user_id is None:
             rows = conn.execute(
-                """
-                SELECT id, title, url, summary, category, embedding_vec
-                FROM articles
-                WHERE discovered_at >= NOW() - INTERVAL '1 day' * %s
-                  AND embedding_vec IS NOT NULL
-                ORDER BY discovered_at DESC
-                LIMIT %s
+                f"""
+                SELECT a.id, a.title, a.url, a.summary, a.category, {vec_col}
+                FROM articles a
+                {emb_join}
+                WHERE a.discovered_at >= NOW() - INTERVAL '1 day' * %(days)s
+                  {non_null_cond}
+                ORDER BY a.discovered_at DESC
+                LIMIT %(limit)s
                 """,
-                (days, limit),
+                {"days": days, "limit": limit, "embedding_model": target_model},
             ).fetchall()
         else:
             rows = conn.execute(
-                """
-                SELECT a.id, a.title, a.url, a.summary, a.category, a.embedding_vec
+                f"""
+                SELECT a.id, a.title, a.url, a.summary, a.category, {vec_col}
                 FROM articles a
+                {emb_join}
                 JOIN sources src ON src.slug = a.source_slug
                 LEFT JOIN user_sources us
-                  ON us.source_slug = src.slug AND us.user_id = %s
+                  ON us.source_slug = src.slug AND us.user_id = %(user_id)s
                 LEFT JOIN user_article_state uas
-                  ON uas.article_id = a.id AND uas.user_id = %s
-                WHERE a.discovered_at >= NOW() - INTERVAL '1 day' * %s
-                  AND a.embedding_vec IS NOT NULL
+                  ON uas.article_id = a.id AND uas.user_id = %(user_id)s
+                WHERE a.discovered_at >= NOW() - INTERVAL '1 day' * %(days)s
+                  {non_null_cond}
                   AND COALESCE(uas.state, 'today') != 'archived'
                   AND (
                     (
@@ -430,14 +448,19 @@ def load_recent_embedded_articles(
                       AND COALESCE(us.enabled, TRUE) IS TRUE
                     )
                     OR (
-                      src.owner_user_id = %s
+                      src.owner_user_id = %(user_id)s
                       AND src.enabled IS TRUE
                     )
                   )
                 ORDER BY a.discovered_at DESC
-                LIMIT %s
+                LIMIT %(limit)s
                 """,
-                (user_id, user_id, days, user_id, limit),
+                {
+                    "user_id": user_id,
+                    "days": days,
+                    "limit": limit,
+                    "embedding_model": target_model,
+                },
             ).fetchall()
 
     return [dict(row) for row in rows]

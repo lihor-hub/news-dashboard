@@ -156,13 +156,15 @@ app:
     openaiApiKeyKey: OPENAI_API_KEY
     # All AI calls (chat, embeddings, TTS) route through the free LLM gateway.
     # Set freeLlmBaseUrl to your self-hosted OpenAI-compatible proxy base URL.
-    # When set, all feature models default to "auto" unless overridden below.
+    # When set, chat/TTS models default to "auto"; embeddings require a concrete model ID.
     freeLlmBaseUrl: ""
     freeLlmModel: ""
     freeLlmEmbeddingModel: ""
     freeLlmTtsModel: ""
     # Opt-in runtime fallback to OPENAI_API_KEY when the free LLM gateway fails.
     openaiFallbackEnabled: false
+    # OpenAI-supported chat model used for fallback when openaiFallbackEnabled=true (default gpt-4o-mini).
+    openaiFallbackModel: ""
     briefingModel: ""
     # Key within existingSecret holding the free LLM gateway API key.
     freeLlmApiKeyKey: FREE_LLM_API_KEY

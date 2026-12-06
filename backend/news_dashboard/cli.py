@@ -181,5 +181,33 @@ def seed_demo_cmd() -> None:
         typer.echo(f"demo seeded: guest user created, {result.get('articles', 0)} articles")
 
 
+@app.command(name="backfill-embeddings")
+def backfill_embeddings_cmd(
+    model: str | None = None,
+    scope: str = "eligible",
+    limit: int | None = None,
+    days: int | None = None,
+    sleep_seconds: float = 0.0,
+) -> None:
+    """Idempotently backfill versioned article embeddings for a concrete model."""
+    from news_dashboard.ai_client import flush
+    from news_dashboard.db import close_connection_pool
+    from news_dashboard.embeddings import backfill_embeddings
+
+    try:
+        summary = backfill_embeddings(
+            model=model,
+            scope=scope,
+            limit=limit,
+            days=days,
+            sleep_seconds=sleep_seconds,
+        )
+        for key in ("model", "embedded", "skipped_empty", "failed", "remaining", "stopped_reason"):
+            typer.echo(f"{key}: {summary[key]}")
+    finally:
+        flush()
+        close_connection_pool()
+
+
 if __name__ == "__main__":
     app()

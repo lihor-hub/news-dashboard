@@ -69,6 +69,7 @@ services:
       # FREE_LLM_EMBEDDING_MODEL: ${FREE_LLM_EMBEDDING_MODEL:-}
       # FREE_LLM_TTS_MODEL: ${FREE_LLM_TTS_MODEL:-}
       # AI_OPENAI_FALLBACK_ENABLED: ${AI_OPENAI_FALLBACK_ENABLED:-false}
+      # OPENAI_FALLBACK_MODEL: ${OPENAI_FALLBACK_MODEL:-}
       # OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       # Optional Dify iframe assistant. Leave disabled unless all DIFY_CHAT_* values are configured.
       DIFY_CHAT_ENABLED: ${DIFY_CHAT_ENABLED:-false}

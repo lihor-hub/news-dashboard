@@ -39,10 +39,13 @@ from typing import Any
 
 from news_dashboard.db import connect, init_db
 from news_dashboard.embeddings import (
+    EmbeddingUnavailableError,
     MissingAICredentialsError,
     _embed,
+    active_embedding_model,
     embedding_text,
-    vector_literal,
+    store_article_embedding,
+    uses_legacy_embedding_column,
 )
 
 logger = logging.getLogger(__name__)
@@ -71,67 +74,113 @@ def _credentials_configured() -> bool:
     return bool(os.getenv("FREE_LLM_API_KEY") or os.getenv("OPENAI_API_KEY"))
 
 
-def _embed_recent_eligible(db_path: Any, cutoff: str) -> int:
-    """Embed recent articles missing an embedding, capped at _MAX_EMBED_PER_RUN.
+def _embed_recent_eligible(
+    db_path: Any,
+    cutoff: str,
+    *,
+    model: str | None = None,
+) -> int:
+    """Embed recent articles missing an embedding for the active model, capped per run.
 
     Scoped to articles discovered within the dedup window (rather than
     reusing embed_all_eligible's whole-archive query) and capped per run so a
     burst of new articles can never trigger an unbounded number of embedding
-    API calls in a single scheduler tick.
+    API calls in a single scheduler tick. Stops cleanly on rate-limit
+    exhaustion (:class:`EmbeddingUnavailableError`) so already-embedded rows
+    can still be deduplicated.
     """
+    target_model = active_embedding_model(model)
+    legacy = uses_legacy_embedding_column(target_model)
     with connect(db_path) as conn:
-        rows = conn.execute(
-            """
-            SELECT id, title, summary, reason, tags FROM articles
-            WHERE discovered_at >= %s
-              AND canonical_id IS NULL
-              AND embedding_vec IS NULL
-            ORDER BY discovered_at DESC
-            LIMIT %s
-            """,
-            (cutoff, _MAX_EMBED_PER_RUN),
-        ).fetchall()
+        if legacy:
+            rows = conn.execute(
+                """
+                SELECT id, title, summary, reason, tags FROM articles
+                WHERE discovered_at >= %s
+                  AND canonical_id IS NULL
+                  AND embedding_vec IS NULL
+                ORDER BY discovered_at DESC
+                LIMIT %s
+                """,
+                (cutoff, _MAX_EMBED_PER_RUN),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT a.id, a.title, a.summary, a.reason, a.tags
+                FROM articles a
+                LEFT JOIN article_embeddings ae
+                  ON ae.article_id = a.id AND ae.model = %s
+                WHERE a.discovered_at >= %s
+                  AND a.canonical_id IS NULL
+                  AND ae.article_id IS NULL
+                ORDER BY a.discovered_at DESC
+                LIMIT %s
+                """,
+                (target_model, cutoff, _MAX_EMBED_PER_RUN),
+            ).fetchall()
 
     embedded = 0
     for row in rows:
         text = embedding_text(row["title"], row["summary"], row["reason"], row["tags"])
         if not text:
             continue
-        vector = _embed(text)
+        try:
+            vector = _embed(text) if model is None else _embed(text, model=target_model)
+        except EmbeddingUnavailableError:
+            logger.warning(
+                "Embedding dedup stopped embedding early after %d articles due to rate limit",
+                embedded,
+            )
+            break
         with connect(db_path) as conn:
-            conn.execute(
-                "UPDATE articles SET embedding_vec=%s::vector WHERE id=%s",
-                (vector_literal(vector), row["id"]),
+            store_article_embedding(
+                conn, int(row["id"]), vector, model=target_model, overwrite=True
             )
         embedded += 1
     return embedded
 
 
-def _find_embedding_dedup_candidates(conn: Any, cutoff: str) -> list[dict[str, Any]]:
+def _find_embedding_dedup_candidates(
+    conn: Any,
+    cutoff: str,
+    *,
+    model: str | None = None,
+) -> list[dict[str, Any]]:
     """Return pairs of recent, still-canonical articles above the merge threshold.
 
-    Uses a self-join over ``articles`` filtered to the discovery window and
-    ranks by the pgvector ``<=>`` cosine-distance operator (1 - cosine
-    distance = cosine similarity) so the pairwise comparison happens in SQL
-    rather than in a Python loop over all pairs.
-
-    Only pairs where:
-      - both articles are still canonical (``canonical_id IS NULL``)
-      - both are still ``state = 'today'`` (untouched by ingest-time dedup)
-      - neither has been triaged (state changed) by any user
-      - source-visibility rules from ``_find_canonical`` are respected
-    are returned, ordered so the newer article is always ``dup`` and the
-    older is always ``canonical``.
+    Uses a self-join filtered to the discovery window and strictly scoped to the
+    active embedding model so vectors from different model generations are never
+    compared against each other.
     """
-    rows = conn.execute(
+    target_model = active_embedding_model(model)
+    legacy = uses_legacy_embedding_column(target_model)
+    if legacy:
+        emb_joins = ""
+        dup_vec = "dup.embedding_vec"
+        canon_vec = "canon.embedding_vec"
+        non_null_conds = "AND dup.embedding_vec IS NOT NULL AND canon.embedding_vec IS NOT NULL"
+    else:
+        emb_joins = """
+        JOIN article_embeddings dup_emb
+          ON dup_emb.article_id = dup.id AND dup_emb.model = %(embedding_model)s
+        JOIN article_embeddings canon_emb
+          ON canon_emb.article_id = canon.id AND canon_emb.model = %(embedding_model)s
         """
+        dup_vec = "dup_emb.embedding_vec"
+        canon_vec = "canon_emb.embedding_vec"
+        non_null_conds = ""
+
+    rows = conn.execute(
+        f"""
         SELECT dup.id AS dup_id, canon.id AS canonical_id,
-               1 - (dup.embedding_vec <=> canon.embedding_vec) AS similarity
+               1 - ({dup_vec} <=> {canon_vec}) AS similarity
         FROM articles dup
         JOIN articles canon
           ON canon.id != dup.id
          AND canon.discovered_at <= dup.discovered_at
          AND (canon.discovered_at < dup.discovered_at OR canon.id < dup.id)
+        {emb_joins}
         JOIN sources dup_src ON dup_src.slug = dup.source_slug
         JOIN sources canon_src ON canon_src.slug = canon.source_slug
         WHERE dup.discovered_at >= %(cutoff)s
@@ -140,22 +189,25 @@ def _find_embedding_dedup_candidates(conn: Any, cutoff: str) -> list[dict[str, A
           AND canon.canonical_id IS NULL
           AND dup.state = 'today'
           AND canon.state = 'today'
-          AND dup.embedding_vec IS NOT NULL
-          AND canon.embedding_vec IS NOT NULL
+          {non_null_conds}
           AND (
             (dup_src.owner_user_id IS NULL AND canon_src.owner_user_id IS NULL)
             OR (dup_src.owner_user_id IS NOT NULL
                 AND (canon_src.owner_user_id IS NULL
                      OR canon_src.owner_user_id = dup_src.owner_user_id))
           )
-          AND 1 - (dup.embedding_vec <=> canon.embedding_vec) >= %(threshold)s
+          AND 1 - ({dup_vec} <=> {canon_vec}) >= %(threshold)s
           AND NOT EXISTS (
             SELECT 1 FROM user_article_state uas
              WHERE uas.article_id IN (dup.id, canon.id) AND uas.state != 'today'
           )
         ORDER BY dup.discovered_at DESC, similarity DESC
         """,
-        {"cutoff": cutoff, "threshold": DEDUP_EMBED_THRESHOLD},
+        {
+            "cutoff": cutoff,
+            "threshold": DEDUP_EMBED_THRESHOLD,
+            "embedding_model": target_model,
+        },
     ).fetchall()
     return [dict(row) for row in rows]
 

@@ -24,6 +24,7 @@ MIN_ARTICLES = 5  # refuse to answer if fewer than this many articles are embedd
 TOP_K = 8  # articles to include as context
 DEFAULT_ANSWER_MODEL = "gpt-4o-mini"
 DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small"
+LEGACY_EMBEDDING_MODEL = "text-embedding-3-small"
 
 # Retry budget for transient (e.g. 429 rate-limit) embedding failures.
 EMBED_MAX_ATTEMPTS = 4
@@ -48,6 +49,10 @@ class MissingAICredentialsError(RuntimeError):
 
 class EmbeddingUnavailableError(RuntimeError):
     """Raised when the embedding provider stays unavailable after retries (e.g. persistent 429s)."""
+
+
+class EmbeddingModelMismatchError(RuntimeError):
+    """Raised when the embedding provider returns an unexpected model or vector width."""
 
 
 def _require_env(name: str, purpose: str) -> str:
@@ -95,9 +100,107 @@ def embedding_text(
 # ── OpenAI-compatible embedding ────────────────────────────────────────────
 
 
-def _embeddings_ai_config() -> tuple[str, str | None, str]:
+def active_embedding_model(override: str | None = None) -> str:
+    """Return the active concrete embedding model name (never ``"auto"``)."""
+    from news_dashboard.ai_client import resolve_embedding_model
+
+    return resolve_embedding_model(
+        override if override is not None else os.getenv("OPENAI_EMBEDDING_MODEL"),
+        default=DEFAULT_EMBEDDING_MODEL,
+    )
+
+
+def uses_legacy_embedding_column(model: str) -> bool:
+    """True when *model* uses the legacy ``articles.embedding_vec`` index."""
+    return model == LEGACY_EMBEDDING_MODEL
+
+
+def _normalize_model_id(name: str) -> str:
+    cleaned = name.strip().lower()
+    if cleaned.startswith("models/"):
+        return cleaned[len("models/") :]
+    return cleaned
+
+
+def _validate_embedding_response(
+    response: Any,
+    expected_model: str,
+    expected_dims: int,
+) -> list[float]:
+    response_model = getattr(response, "model", None)
+    if (
+        isinstance(response_model, str)
+        and response_model.strip()
+        and _normalize_model_id(response_model) != _normalize_model_id(expected_model)
+    ):
+        msg = f"Embedding provider returned model {response_model!r}, expected {expected_model!r}"
+        raise EmbeddingModelMismatchError(msg)
+    vector = list(response.data[0].embedding)
+    if len(vector) != expected_dims:
+        msg = (
+            f"Expected {expected_dims}-dimensional embedding for "
+            f"{expected_model!r}, got {len(vector)}"
+        )
+        raise EmbeddingModelMismatchError(msg)
+    return vector
+
+
+def store_article_embedding(
+    conn: Any,
+    article_id: int,
+    vector: list[float],
+    *,
+    model: str,
+    overwrite: bool = False,
+) -> None:
+    """Persist an article embedding scoped strictly to *model*.
+
+    Always writes to ``article_embeddings(article_id, model)``. Only updates
+    the legacy ``articles.embedding_vec`` column when *model* is
+    :data:`LEGACY_EMBEDDING_MODEL`, keeping the legacy index untouched for
+    rollback whenever a newer embedding model is active.
+    """
+    literal = vector_literal(vector)
+    if overwrite:
+        conn.execute(
+            """
+            INSERT INTO article_embeddings (article_id, model, dimensions, embedding_vec)
+            VALUES (%s, %s, %s, %s::vector)
+            ON CONFLICT (article_id, model) DO UPDATE SET
+                dimensions = EXCLUDED.dimensions,
+                embedding_vec = EXCLUDED.embedding_vec,
+                updated_at = NOW()
+            """,
+            (article_id, model, len(vector), literal),
+        )
+    else:
+        conn.execute(
+            """
+            INSERT INTO article_embeddings (article_id, model, dimensions, embedding_vec)
+            VALUES (%s, %s, %s, %s::vector)
+            ON CONFLICT (article_id, model) DO NOTHING
+            """,
+            (article_id, model, len(vector), literal),
+        )
+    if uses_legacy_embedding_column(model):
+        if overwrite:
+            conn.execute(
+                "UPDATE articles SET embedding_vec=%s::vector WHERE id=%s",
+                (literal, article_id),
+            )
+        else:
+            conn.execute(
+                (
+                    "UPDATE articles SET embedding_vec=%s::vector "
+                    "WHERE id=%s AND embedding_vec IS NULL"
+                ),
+                (literal, article_id),
+            )
+
+
+def _embeddings_ai_config(model: str | None = None) -> tuple[str, str | None, str]:
     """Resolve the (api_key, base_url, model) for embedding generation via the free LLM gateway."""
-    from news_dashboard.ai_client import free_llm_config, resolve_embedding_model
+    from news_dashboard.ai_client import free_llm_config
 
     api_key, base_url = free_llm_config()
     if not api_key:
@@ -106,10 +209,8 @@ def _embeddings_ai_config() -> tuple[str, str | None, str]:
             "generate article embeddings. Set it in the app environment."
         )
         raise MissingAICredentialsError(msg)
-    model = resolve_embedding_model(
-        os.getenv("OPENAI_EMBEDDING_MODEL"), default=DEFAULT_EMBEDDING_MODEL
-    )
-    return api_key, base_url, model
+    resolved_model = active_embedding_model(model)
+    return api_key, base_url, resolved_model
 
 
 def _is_retryable_embedding_error(exc: Exception) -> bool:
@@ -124,6 +225,7 @@ def _is_retryable_embedding_error(exc: Exception) -> bool:
 def _embed(
     text: str,
     *,
+    model: str | None = None,
     timeout_seconds: float | None = None,
     trace_content: bool = True,
     operation: str = "query-embedding",
@@ -134,11 +236,15 @@ def _embed(
     the retry budget is exhausted, raises EmbeddingUnavailableError instead of
     the raw provider exception so callers can distinguish "provider is
     rate-limiting us" from other failures (e.g. bad credentials).
+    Validates response model provenance and vector dimensionality before
+    returning so incompatible embeddings can never enter an index.
     """
     from news_dashboard.ai_client import SafeAIObservation, get_chat_client, trace_params
     from news_dashboard.db import EMBEDDING_DIMENSIONS
 
-    api_key, base_url, model = _embeddings_ai_config()
+    api_key, base_url, resolved_model = (
+        _embeddings_ai_config() if model is None else _embeddings_ai_config(model)
+    )
     client_kwargs: dict[str, Any] = {"api_key": api_key, "base_url": base_url}
     if timeout_seconds is not None:
         client_kwargs["timeout_seconds"] = timeout_seconds
@@ -147,7 +253,7 @@ def _embed(
         client_kwargs["safe_observation"] = SafeAIObservation(
             operation=operation,
             as_type="embedding",
-            model=model,
+            model=resolved_model,
         )
     client = get_chat_client(**client_kwargs)
 
@@ -155,7 +261,7 @@ def _embed(
     while True:
         try:
             response = client.embeddings.create(
-                model=model,
+                model=resolved_model,
                 input=text,
                 dimensions=EMBEDDING_DIMENSIONS,
                 **(
@@ -164,7 +270,7 @@ def _embed(
                     else {}
                 ),
             )
-            return list(response.data[0].embedding)
+            return _validate_embedding_response(response, resolved_model, EMBEDDING_DIMENSIONS)
         except Exception as exc:
             if not _is_retryable_embedding_error(exc):
                 raise
@@ -429,29 +535,104 @@ def cosine_similarity(a: list[float], b: list[float]) -> float:
 # ── Lazy embedding of saved/read articles ─────────────────────────────────
 
 
-def ensure_article_embedded(article_id: int, db_path: Any = None) -> None:
-    """Generate and persist an embedding for *article_id* if not already set."""
+def ensure_article_embedded(
+    article_id: int,
+    db_path: Any = None,
+    *,
+    model: str | None = None,
+) -> None:
+    """Generate and persist an embedding for *article_id* for the active model if missing."""
     from news_dashboard.db import connect, init_db
 
+    target_model = active_embedding_model(model)
     init_db(db_path)
     with connect(db_path) as conn:
-        row = conn.execute(
-            "SELECT id, title, summary, reason, tags, embedding_vec FROM articles WHERE id=%s",
-            (article_id,),
-        ).fetchone()
+        if uses_legacy_embedding_column(target_model):
+            row = conn.execute(
+                "SELECT id, title, summary, reason, tags, embedding_vec FROM articles WHERE id=%s",
+                (article_id,),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                """
+                SELECT a.id, a.title, a.summary, a.reason, a.tags, ae.embedding_vec
+                FROM articles a
+                LEFT JOIN article_embeddings ae
+                  ON ae.article_id = a.id AND ae.model = %s
+                WHERE a.id = %s
+                """,
+                (target_model, article_id),
+            ).fetchone()
         if row is None or row["embedding_vec"] is not None:
-            return  # already embedded or gone
+            return  # already embedded for this model or gone
         text = embedding_text(row["title"], row["summary"], row["reason"], row["tags"])
         if not text:
             return
     # Provider calls (including 429 retries/backoff) must not occupy a pooled
     # PostgreSQL connection or leave an idle transaction holding article locks.
-    vector = _embed(text)
+    vector = _embed(text) if model is None else _embed(text, model=target_model)
     with connect(db_path) as conn:
-        conn.execute(
-            "UPDATE articles SET embedding_vec=%s::vector WHERE id=%s AND embedding_vec IS NULL",
-            (vector_literal(vector), article_id),
+        store_article_embedding(conn, article_id, vector, model=target_model, overwrite=False)
+
+
+def _versioned_left_join(legacy: bool) -> tuple[str, str]:
+    if legacy:
+        return "", "a.embedding_vec IS NULL"
+    join_sql = (
+        "LEFT JOIN article_embeddings ae ON ae.article_id = a.id AND ae.model = %(embedding_model)s"
+    )
+    return join_sql, "ae.article_id IS NULL"
+
+
+def _fetch_unembedded_eligible_rows(
+    conn: Any,
+    *,
+    target_model: str,
+    include_all: bool,
+    user_id: int | None,
+    max_articles: int | None,
+) -> list[Any]:
+    legacy = uses_legacy_embedding_column(target_model)
+    emb_join, missing_cond = _versioned_left_join(legacy)
+    params: dict[str, Any] = {"embedding_model": target_model}
+    if user_id is not None:
+        params["user_id"] = user_id
+        join_kind = "LEFT JOIN" if include_all else "JOIN"
+        uas_join = (
+            f"{join_kind} user_article_state uas "
+            "ON uas.article_id = a.id AND uas.user_id = %(user_id)s"
         )
+        state_filter = (
+            "COALESCE(uas.state, 'today') != 'archived'"
+            if include_all
+            else "(uas.state = 'done' OR uas.starred = TRUE)"
+        )
+        query = f"""
+            SELECT a.id, a.title, a.summary, a.reason, a.tags
+            FROM articles a
+            {emb_join}
+            LEFT JOIN sources src ON src.slug = a.source_slug
+            LEFT JOIN user_sources us_src
+                ON us_src.user_id = %(user_id)s AND us_src.source_slug = a.source_slug
+            {uas_join}
+            WHERE {state_filter}
+              AND {missing_cond}
+              AND (
+                (src.owner_user_id IS NULL AND COALESCE(us_src.enabled, TRUE))
+                OR src.owner_user_id = %(user_id)s
+              )
+            ORDER BY a.id
+        """
+    else:
+        status_filter = "a.status != 'archived'" if include_all else "a.status IN ('saved', 'read')"
+        query = (
+            f"SELECT a.id, a.title, a.summary, a.reason, a.tags FROM articles a {emb_join} "
+            f"WHERE {status_filter} AND {missing_cond} ORDER BY a.id"
+        )
+    if max_articles is not None:
+        query += " LIMIT %(limit)s"
+        params["limit"] = max_articles
+    return list(conn.execute(query, params).fetchall())
 
 
 def embed_all_eligible(
@@ -462,8 +643,9 @@ def embed_all_eligible(
     max_articles: int | None = None,
     provider_timeout_seconds: float | None = None,
     trace_content: bool = True,
+    model: str | None = None,
 ) -> int:
-    """Embed eligible articles that don't have an embedding yet.
+    """Embed eligible articles that don't have an embedding yet for the active model.
 
     Called lazily on the first /api/ask request to backfill existing articles.
     When user_id is provided, only backfills articles visible to that user.
@@ -473,58 +655,27 @@ def embed_all_eligible(
     """
     from news_dashboard.db import connect, init_db
 
+    target_model = active_embedding_model(model)
     init_db(db_path)
     with connect(db_path) as conn:
-        if user_id is not None:
-            if include_all:
-                query = """
-                    SELECT a.id, a.title, a.summary, a.reason, a.tags
-                    FROM articles a
-                    LEFT JOIN sources src ON src.slug = a.source_slug
-                    LEFT JOIN user_sources us_src
-                        ON us_src.user_id = %s AND us_src.source_slug = a.source_slug
-                    LEFT JOIN user_article_state uas
-                        ON uas.article_id = a.id AND uas.user_id = %s
-                    WHERE COALESCE(uas.state, 'today') != 'archived'
-                      AND a.embedding_vec IS NULL
-                      AND (
-                        (src.owner_user_id IS NULL AND COALESCE(us_src.enabled, TRUE))
-                        OR src.owner_user_id = %s
-                      )
-                """
-            else:
-                query = """
-                    SELECT a.id, a.title, a.summary, a.reason, a.tags
-                    FROM articles a
-                    LEFT JOIN sources src ON src.slug = a.source_slug
-                    LEFT JOIN user_sources us_src
-                        ON us_src.user_id = %s AND us_src.source_slug = a.source_slug
-                    JOIN user_article_state uas
-                        ON uas.article_id = a.id AND uas.user_id = %s
-                    WHERE (uas.state = 'done' OR uas.starred = TRUE)
-                      AND a.embedding_vec IS NULL
-                      AND (
-                        (src.owner_user_id IS NULL AND COALESCE(us_src.enabled, TRUE))
-                        OR src.owner_user_id = %s
-                      )
-                """
-            query += " ORDER BY a.id"
-            params: tuple[Any, ...] = (user_id, user_id, user_id)
-            if max_articles is not None:
-                query += " LIMIT %s"
-                params += (max_articles,)
-            rows = conn.execute(query, params).fetchall()
-        else:
-            status_filter = "status != 'archived'" if include_all else "status IN ('saved', 'read')"
-            query = (
-                "SELECT id, title, summary, reason, tags FROM articles "
-                f"WHERE {status_filter} AND embedding_vec IS NULL ORDER BY id"
-            )
-            params = ()
-            if max_articles is not None:
-                query += " LIMIT %s"
-                params = (max_articles,)
-            rows = conn.execute(query, params).fetchall()
+        rows = _fetch_unembedded_eligible_rows(
+            conn,
+            target_model=target_model,
+            include_all=include_all,
+            user_id=user_id,
+            max_articles=max_articles,
+        )
+
+    base_embed_kwargs: dict[str, Any] = {}
+    if model is not None:
+        base_embed_kwargs["model"] = target_model
+    if provider_timeout_seconds is not None:
+        base_embed_kwargs["timeout_seconds"] = provider_timeout_seconds
+        base_embed_kwargs["trace_content"] = trace_content
+        base_embed_kwargs["operation"] = "article-backfill"
+    elif not trace_content:
+        base_embed_kwargs["trace_content"] = False
+        base_embed_kwargs["operation"] = "article-backfill"
 
     count = 0
     for row in rows:
@@ -532,26 +683,10 @@ def embed_all_eligible(
         if not text:
             continue
         try:
-            vector = (
-                _embed(
-                    text,
-                    timeout_seconds=provider_timeout_seconds,
-                    trace_content=trace_content,
-                    operation="article-backfill",
-                )
-                if provider_timeout_seconds is not None
-                else (
-                    _embed(text)
-                    if trace_content
-                    else _embed(text, trace_content=False, operation="article-backfill")
-                )
-            )
-            from news_dashboard.db import connect as _connect
-
-            with _connect(db_path) as conn:
-                conn.execute(
-                    "UPDATE articles SET embedding_vec=%s::vector WHERE id=%s",
-                    (vector_literal(vector), row["id"]),
+            vector = _embed(text, **base_embed_kwargs) if base_embed_kwargs else _embed(text)
+            with connect(db_path) as conn:
+                store_article_embedding(
+                    conn, int(row["id"]), vector, model=target_model, overwrite=True
                 )
             count += 1
         except Exception:
@@ -566,7 +701,217 @@ def embed_all_eligible(
     return count
 
 
+_BACKFILL_SCOPES = frozenset({"saved_read", "recent", "eligible", "all"})
+
+
+def _build_backfill_queries(
+    *,
+    target_model: str,
+    scope: str,
+    days: int | None,
+    limit: int | None,
+) -> tuple[str, str, dict[str, Any], dict[str, Any]]:
+    saved_read_cond = (
+        "(a.status IN ('saved', 'read') OR EXISTS ("
+        "SELECT 1 FROM user_article_state uas "
+        "WHERE uas.article_id = a.id AND (uas.state = 'done' OR uas.starred = TRUE)"
+        "))"
+    )
+    params: dict[str, Any] = {"embedding_model": target_model}
+    if scope == "saved_read":
+        scope_cond = saved_read_cond
+    elif scope == "recent":
+        params["days"] = 7 if days is None else days
+        scope_cond = (
+            "a.status != 'archived' AND a.discovered_at >= NOW() - INTERVAL '1 day' * %(days)s"
+        )
+    elif scope == "eligible" and days is not None:
+        params["days"] = days
+        scope_cond = (
+            f"({saved_read_cond} OR ("
+            "a.status != 'archived' AND a.discovered_at >= NOW() - INTERVAL '1 day' * %(days)s"
+            "))"
+        )
+    else:
+        scope_cond = f"({saved_read_cond} OR a.status != 'archived')"
+
+    emb_join, missing_cond = _versioned_left_join(uses_legacy_embedding_column(target_model))
+    select_sql = f"""
+        SELECT a.id, a.title, a.summary, a.reason, a.tags
+        FROM articles a
+        {emb_join}
+        WHERE {scope_cond}
+          AND {missing_cond}
+        ORDER BY
+          CASE WHEN {saved_read_cond} THEN 0 ELSE 1 END,
+          a.discovered_at DESC,
+          a.id DESC
+    """
+    count_sql = f"""
+        SELECT COUNT(*) AS remaining
+        FROM articles a
+        {emb_join}
+        WHERE {scope_cond}
+          AND {missing_cond}
+    """
+    query_params = dict(params)
+    if limit is not None:
+        select_sql += " LIMIT %(limit)s"
+        query_params["limit"] = limit
+    return select_sql, count_sql, query_params, params
+
+
+def backfill_embeddings(
+    db_path: Any = None,
+    *,
+    model: str | None = None,
+    scope: str = "eligible",
+    limit: int | None = None,
+    days: int | None = None,
+    sleep_seconds: float = 0.0,
+    database_url: str | None = None,
+) -> dict[str, Any]:
+    """Idempotently backfill versioned article embeddings for a concrete *model*.
+
+    Prioritizes saved/read articles (including multi-user starred/done rows)
+    first, then most recently discovered non-archived articles. Stops cleanly
+    on :class:`EmbeddingUnavailableError` (e.g. 429 quota exhaustion) so runs
+    can be resumed later without losing partial progress or touching the legacy
+    ``articles.embedding_vec`` column when *model* is non-legacy.
+    """
+    from news_dashboard.db import connect, init_db
+
+    if scope not in _BACKFILL_SCOPES:
+        msg = f"Invalid backfill scope {scope!r}; expected one of {sorted(_BACKFILL_SCOPES)}"
+        raise ValueError(msg)
+
+    target_model = active_embedding_model(model)
+    init_db(db_path, database_url=database_url)
+    select_sql, count_sql, query_params, params = _build_backfill_queries(
+        target_model=target_model, scope=scope, days=days, limit=limit
+    )
+
+    with connect(db_path, database_url=database_url) as conn:
+        rows = conn.execute(select_sql, query_params).fetchall()
+
+    embedded = 0
+    skipped_empty = 0
+    failed = 0
+    stopped_reason: str | None = None
+
+    for row in rows:
+        text = embedding_text(row["title"], row["summary"], row["reason"], row["tags"])
+        if not text:
+            skipped_empty += 1
+            continue
+        try:
+            vector = _embed(text, model=target_model, operation="article-backfill")
+            with connect(db_path, database_url=database_url) as conn:
+                store_article_embedding(
+                    conn, int(row["id"]), vector, model=target_model, overwrite=True
+                )
+            embedded += 1
+            if sleep_seconds > 0:
+                time.sleep(sleep_seconds)
+        except EmbeddingUnavailableError:
+            logger.warning(
+                "Backfill for model %s paused due to provider rate limit after %d embedded",
+                target_model,
+                embedded,
+            )
+            stopped_reason = "rate_limited"
+            break
+        except Exception:
+            failed += 1
+            logger.warning(
+                "Failed to backfill embedding for article %s (model=%s); continuing",
+                row["id"],
+                target_model,
+                exc_info=True,
+            )
+
+    with connect(db_path, database_url=database_url) as conn:
+        remaining_row = conn.execute(count_sql, params).fetchone()
+    remaining = int(remaining_row["remaining"]) if remaining_row is not None else 0
+
+    return {
+        "model": target_model,
+        "embedded": embedded,
+        "skipped_empty": skipped_empty,
+        "failed": failed,
+        "remaining": remaining,
+        "stopped_reason": stopped_reason,
+    }
+
+
 # ── Main Q&A entry-point ───────────────────────────────────────────────────
+
+
+def _retrieve_ask_rows(
+    conn: Any,
+    *,
+    query_vec: str,
+    target_model: str,
+    include_all: bool,
+    user_id: int | None,
+    retrieval_limit: int,
+) -> list[Any]:
+    legacy = uses_legacy_embedding_column(target_model)
+    emb_join = (
+        ""
+        if legacy
+        else (
+            "JOIN article_embeddings ae ON ae.article_id = a.id AND ae.model = %(embedding_model)s"
+        )
+    )
+    vec_col = "a.embedding_vec" if legacy else "ae.embedding_vec"
+    non_null_cond = "AND a.embedding_vec IS NOT NULL" if legacy else ""
+    params: dict[str, Any] = {
+        "query_vec": query_vec,
+        "top_k": retrieval_limit,
+        "embedding_model": target_model,
+    }
+    if user_id is not None:
+        params["user_id"] = user_id
+        join_kind = "LEFT JOIN" if include_all else "JOIN"
+        uas_join = (
+            f"{join_kind} user_article_state uas "
+            "ON uas.article_id = a.id AND uas.user_id = %(user_id)s"
+        )
+        state_filter = (
+            "COALESCE(uas.state, 'today') != 'archived'"
+            if include_all
+            else "(uas.state = 'done' OR uas.starred = TRUE)"
+        )
+        sql = f"""
+            SELECT a.id, a.title, a.url, a.summary,
+              COUNT(*) OVER () AS eligible_count
+            FROM articles a
+            {emb_join}
+            LEFT JOIN sources src ON src.slug = a.source_slug
+            LEFT JOIN user_sources us_src
+                ON us_src.user_id = %(user_id)s AND us_src.source_slug = a.source_slug
+            {uas_join}
+            WHERE {state_filter}
+              {non_null_cond}
+              AND (
+                (src.owner_user_id IS NULL AND COALESCE(us_src.enabled, TRUE))
+                OR src.owner_user_id = %(user_id)s
+              )
+            ORDER BY {vec_col} <=> %(query_vec)s::vector
+            LIMIT %(top_k)s
+        """
+        return list(conn.execute(sql, params).fetchall())
+    status_filter = "a.status != 'archived'" if include_all else "a.status IN ('saved', 'read')"
+    return list(
+        conn.execute(
+            f"SELECT a.id, a.title, a.url, a.summary, COUNT(*) OVER () AS eligible_count "
+            f"FROM articles a {emb_join} "
+            f"WHERE {status_filter} {non_null_cond} "
+            f"ORDER BY {vec_col} <=> %(query_vec)s::vector LIMIT %(top_k)s",
+            params,
+        ).fetchall()
+    )
 
 
 def _ask_impl(
@@ -577,6 +922,7 @@ def _ask_impl(
     user_id: int | None = None,
     session_id: str | None = None,
     execution_policy: AskExecutionPolicy | None = None,
+    embedding_model: str | None = None,
 ) -> dict[str, Any]:
     """Answer *query* using RAG over saved/read articles.
 
@@ -594,14 +940,19 @@ def _ask_impl(
     """
     from news_dashboard.db import connect, init_db
 
+    target_model = active_embedding_model(embedding_model)
+
     # 1. Backfill embeddings for any eligible articles not yet embedded
     backfill_limit = execution_policy.backfill_limit if execution_policy is not None else None
     provider_timeout = (
         execution_policy.provider_timeout_seconds if execution_policy is not None else None
     )
     retrieval_limit = execution_policy.retrieval_limit if execution_policy is not None else TOP_K
+    backfill_extra: dict[str, Any] = {}
+    if embedding_model is not None:
+        backfill_extra["model"] = target_model
     if execution_policy is None:
-        embed_all_eligible(db_path, include_all=include_all, user_id=user_id)
+        embed_all_eligible(db_path, include_all=include_all, user_id=user_id, **backfill_extra)
     else:
         embed_all_eligible(
             db_path,
@@ -610,74 +961,37 @@ def _ask_impl(
             max_articles=backfill_limit,
             provider_timeout_seconds=provider_timeout,
             trace_content=execution_policy.trace_content,
+            **backfill_extra,
         )
 
     # 2. Embed the user's question, then let Postgres rank + return the top-k
     #    nearest articles in one query via the pgvector `<=>` cosine-distance
-    #    operator (using the embedding_vec HNSW index), with a COUNT(*) in the
-    #    same round trip for the MIN_ARTICLES eligibility check.
+    #    operator (scoped strictly to the active embedding model), with a
+    #    COUNT(*) in the same round trip for the MIN_ARTICLES check.
+    embed_extra: dict[str, Any] = {}
+    if embedding_model is not None:
+        embed_extra["model"] = target_model
     query_embedding = (
-        _embed(query)
+        _embed(query, **embed_extra)
         if execution_policy is None
         else _embed(
             query,
             timeout_seconds=provider_timeout,
             trace_content=execution_policy.trace_content,
+            **embed_extra,
         )
     )
     query_vec = vector_literal(query_embedding)
     init_db(db_path)
     with connect(db_path) as conn:
-        if user_id is not None:
-            if include_all:
-                sql = """
-                    SELECT a.id, a.title, a.url, a.summary,
-                      COUNT(*) OVER () AS eligible_count
-                    FROM articles a
-                    LEFT JOIN sources src ON src.slug = a.source_slug
-                    LEFT JOIN user_sources us_src
-                        ON us_src.user_id = %(user_id)s AND us_src.source_slug = a.source_slug
-                    LEFT JOIN user_article_state uas
-                        ON uas.article_id = a.id AND uas.user_id = %(user_id)s
-                    WHERE COALESCE(uas.state, 'today') != 'archived'
-                      AND a.embedding_vec IS NOT NULL
-                      AND (
-                        (src.owner_user_id IS NULL AND COALESCE(us_src.enabled, TRUE))
-                        OR src.owner_user_id = %(user_id)s
-                      )
-                    ORDER BY a.embedding_vec <=> %(query_vec)s::vector
-                    LIMIT %(top_k)s
-                """
-            else:
-                sql = """
-                    SELECT a.id, a.title, a.url, a.summary,
-                      COUNT(*) OVER () AS eligible_count
-                    FROM articles a
-                    LEFT JOIN sources src ON src.slug = a.source_slug
-                    LEFT JOIN user_sources us_src
-                        ON us_src.user_id = %(user_id)s AND us_src.source_slug = a.source_slug
-                    JOIN user_article_state uas
-                        ON uas.article_id = a.id AND uas.user_id = %(user_id)s
-                    WHERE (uas.state = 'done' OR uas.starred = TRUE)
-                      AND a.embedding_vec IS NOT NULL
-                      AND (
-                        (src.owner_user_id IS NULL AND COALESCE(us_src.enabled, TRUE))
-                        OR src.owner_user_id = %(user_id)s
-                      )
-                    ORDER BY a.embedding_vec <=> %(query_vec)s::vector
-                    LIMIT %(top_k)s
-                """
-            rows = conn.execute(
-                sql, {"user_id": user_id, "query_vec": query_vec, "top_k": retrieval_limit}
-            ).fetchall()
-        else:
-            status_filter = "status != 'archived'" if include_all else "status IN ('saved', 'read')"
-            rows = conn.execute(
-                "SELECT id, title, url, summary, COUNT(*) OVER () AS eligible_count "
-                f"FROM articles WHERE {status_filter} AND embedding_vec IS NOT NULL "
-                "ORDER BY embedding_vec <=> %(query_vec)s::vector LIMIT %(top_k)s",
-                {"query_vec": query_vec, "top_k": retrieval_limit},
-            ).fetchall()
+        rows = _retrieve_ask_rows(
+            conn,
+            query_vec=query_vec,
+            target_model=target_model,
+            include_all=include_all,
+            user_id=user_id,
+            retrieval_limit=retrieval_limit,
+        )
 
     eligible_count = rows[0]["eligible_count"] if rows else 0
     if eligible_count < MIN_ARTICLES:
@@ -739,6 +1053,7 @@ def ask(
     user_id: int | None = None,
     session_id: str | None = None,
     execution_policy: AskExecutionPolicy | None = None,
+    embedding_model: str | None = None,
 ) -> dict[str, Any]:
     """Answer a question over the caller's authorized article corpus."""
     from news_dashboard.ai_client import langfuse_enabled
@@ -751,6 +1066,7 @@ def ask(
             user_id=user_id,
             session_id=session_id,
             execution_policy=execution_policy,
+            embedding_model=embedding_model,
         )
 
     from langfuse import propagate_attributes
@@ -786,6 +1102,7 @@ def ask(
                 user_id=user_id,
                 session_id=session_id,
                 execution_policy=execution_policy,
+                embedding_model=embedding_model,
             )
         except BaseException as exc:
             failure = exc

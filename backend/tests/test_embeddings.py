@@ -240,7 +240,7 @@ def test_mcp_execution_policy_bounds_provider_calls(monkeypatch: pytest.MonkeyPa
 
     class FakeEmbeddingData:
         def __init__(self) -> None:
-            self.embedding = [0.1]
+            self.embedding = [0.1] + [0.0] * (EMBEDDING_DIMENSIONS - 1)
 
     class FakeEmbeddings:
         def create(self, **_kwargs: Any) -> Any:
@@ -314,8 +314,9 @@ def test_private_embedding_records_safe_provider_usage_at_client_boundary(
     context.__enter__.return_value = observation
     client = MagicMock()
     client.start_as_current_observation.return_value = context
+    expected_vector = [0.1, 0.2] + [0.0] * (EMBEDDING_DIMENSIONS - 2)
     response = SimpleNamespace(
-        data=[SimpleNamespace(embedding=[0.1, 0.2])],
+        data=[SimpleNamespace(embedding=expected_vector)],
         usage=SimpleNamespace(prompt_tokens=7, total_tokens=7),
     )
     plain = MagicMock()
@@ -329,7 +330,7 @@ def test_private_embedding_records_safe_provider_usage_at_client_boundary(
 
     vector = embeddings_mod._embed("PRIVATE INPUT", timeout_seconds=20.0, trace_content=False)
 
-    assert vector == [0.1, 0.2]
+    assert vector == expected_vector
     client.start_as_current_observation.assert_called_once_with(
         name="query-embedding-primary",
         as_type="embedding",
@@ -608,7 +609,7 @@ def test_ask_includes_bounded_graph_context(
     assert "articles [1]" in captured["prompt"]
 
 
-def test_embeddings_ai_config_uses_auto_model_for_free_llm_gateway(
+def test_embeddings_ai_config_keeps_concrete_model_for_free_llm_gateway(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("FREE_LLM_API_KEY", "sk-free")
@@ -620,7 +621,7 @@ def test_embeddings_ai_config_uses_auto_model_for_free_llm_gateway(
 
     assert api_key == "sk-free"
     assert base_url == "https://llm.example/v1"
-    assert model == "auto"
+    assert model == "text-embedding-3-small"
 
 
 def test_embed_passes_schema_dimensions(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -632,7 +633,9 @@ def test_embed_passes_schema_dimensions(monkeypatch: pytest.MonkeyPatch) -> None
             return _FakeEmbeddingResponse()
 
     monkeypatch.setattr(
-        embeddings_mod, "_embeddings_ai_config", lambda: ("key", "https://llm.example/v1", "auto")
+        embeddings_mod,
+        "_embeddings_ai_config",
+        lambda: ("key", "https://llm.example/v1", "gemini-embedding-001"),
     )
     monkeypatch.setattr(
         "news_dashboard.ai_client.get_chat_client",
@@ -642,7 +645,7 @@ def test_embed_passes_schema_dimensions(monkeypatch: pytest.MonkeyPatch) -> None
     vector = _embed("hello world")
 
     assert len(vector) == EMBEDDING_DIMENSIONS
-    assert captured["model"] == "auto"
+    assert captured["model"] == "gemini-embedding-001"
     assert captured["dimensions"] == EMBEDDING_DIMENSIONS
 
 

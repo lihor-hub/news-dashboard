@@ -12,7 +12,11 @@ import re
 from typing import Any
 
 from news_dashboard.db import connect, init_db
-from news_dashboard.embeddings import parse_vector
+from news_dashboard.embeddings import (
+    active_embedding_model,
+    parse_vector,
+    uses_legacy_embedding_column,
+)
 from news_dashboard.insights import (
     greedy_cluster,
     load_recent_embedded_articles,
@@ -371,39 +375,55 @@ def _load_recent_articles(
     days: int,
     limit: int,
     database_url: str | None,
+    *,
+    model: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Recent visible articles regardless of embedding status.
+    """Recent visible articles regardless of embedding status for the active model.
 
     Same visibility scoping as ``insights.load_recent_embedded_articles`` but
-    without the ``embedding IS NOT NULL`` filter, so callers can also report
-    how much of the corpus is embedded.
+    without requiring an embedding, so callers can also report how much of the
+    corpus is embedded under the active embedding model.
     """
+    target_model = active_embedding_model(model)
+    legacy = uses_legacy_embedding_column(target_model)
     init_db(database_url=database_url)
+
+    emb_join = (
+        ""
+        if legacy
+        else (
+            "LEFT JOIN article_embeddings ae "
+            "ON ae.article_id = a.id AND ae.model = %(embedding_model)s"
+        )
+    )
+    embedded_expr = "(a.embedding_vec IS NOT NULL)" if legacy else "(ae.article_id IS NOT NULL)"
 
     with connect(database_url=database_url) as conn:
         if user_id is None:
             rows = conn.execute(
-                """
-                SELECT id, title, summary, category, (embedding_vec IS NOT NULL) AS embedded
-                FROM articles
-                WHERE discovered_at >= NOW() - INTERVAL '1 day' * %s
-                ORDER BY discovered_at DESC
-                LIMIT %s
+                f"""
+                SELECT a.id, a.title, a.summary, a.category, {embedded_expr} AS embedded
+                FROM articles a
+                {emb_join}
+                WHERE a.discovered_at >= NOW() - INTERVAL '1 day' * %(days)s
+                ORDER BY a.discovered_at DESC
+                LIMIT %(limit)s
                 """,
-                (days, limit),
+                {"days": days, "limit": limit, "embedding_model": target_model},
             ).fetchall()
         else:
             rows = conn.execute(
-                """
+                f"""
                 SELECT a.id, a.title, a.summary, a.category,
-                       (a.embedding_vec IS NOT NULL) AS embedded
+                       {embedded_expr} AS embedded
                 FROM articles a
+                {emb_join}
                 JOIN sources src ON src.slug = a.source_slug
                 LEFT JOIN user_sources us
-                  ON us.source_slug = src.slug AND us.user_id = %s
+                  ON us.source_slug = src.slug AND us.user_id = %(user_id)s
                 LEFT JOIN user_article_state uas
-                  ON uas.article_id = a.id AND uas.user_id = %s
-                WHERE a.discovered_at >= NOW() - INTERVAL '1 day' * %s
+                  ON uas.article_id = a.id AND uas.user_id = %(user_id)s
+                WHERE a.discovered_at >= NOW() - INTERVAL '1 day' * %(days)s
                   AND COALESCE(uas.state, 'today') != 'archived'
                   AND (
                     (
@@ -411,14 +431,19 @@ def _load_recent_articles(
                       AND COALESCE(us.enabled, TRUE) IS TRUE
                     )
                     OR (
-                      src.owner_user_id = %s
+                      src.owner_user_id = %(user_id)s
                       AND src.enabled IS TRUE
                     )
                   )
                 ORDER BY a.discovered_at DESC
-                LIMIT %s
+                LIMIT %(limit)s
                 """,
-                (user_id, user_id, days, user_id, limit),
+                {
+                    "user_id": user_id,
+                    "days": days,
+                    "limit": limit,
+                    "embedding_model": target_model,
+                },
             ).fetchall()
 
     return [dict(row) for row in rows]

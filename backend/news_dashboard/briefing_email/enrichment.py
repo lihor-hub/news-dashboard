@@ -416,6 +416,31 @@ def _model_configs() -> list[tuple[str, str | None]]:
     return configs
 
 
+def _enrichment_model_attempts() -> list[tuple[str, str | None, str]]:
+    """Return ordered (api_key, base_url, model_name) attempts for deep research.
+
+    When falling back from the free LLM gateway to direct OpenAI, resolves an
+    OpenAI-supported fallback model rather than replaying the gateway's ``auto``
+    alias to ``api.openai.com``.
+    """
+    override = os.getenv("OPENAI_BRIEFING_ENRICHMENT_MODEL") or os.getenv("OPENAI_BRIEFING_MODEL")
+    primary_model = ai_client.resolve_chat_model(override, default="gpt-4o-mini")
+    configs = _model_configs()
+    attempts: list[tuple[str, str | None, str]] = []
+    for index, (api_key, base_url) in enumerate(configs):
+        attempt_model = (
+            primary_model
+            if index == 0
+            else ai_client.resolve_openai_fallback_chat_model(
+                primary_model,
+                override=override,
+                default="gpt-4o-mini",
+            )
+        )
+        attempts.append((api_key, base_url, attempt_model))
+    return attempts
+
+
 def _invoke_deep_research(
     sections: list[ResearchSection],
     personalization: dict[str, list[str]],
@@ -428,10 +453,6 @@ def _invoke_deep_research(
     from openai import OpenAIError
 
     tavily_api_key = os.environ["TAVILY_API_KEY"]
-    model_name = ai_client.resolve_chat_model(
-        os.getenv("OPENAI_BRIEFING_ENRICHMENT_MODEL") or os.getenv("OPENAI_BRIEFING_MODEL"),
-        default="gpt-4o-mini",
-    )
     section_payload = [
         {
             "section_index": section.section_index,
@@ -451,7 +472,7 @@ def _invoke_deep_research(
     last_error: Exception | None = None
     budget = _ResearchBudget()
     tools = _research_tools(tavily_api_key, budget)
-    for api_key, base_url in _model_configs():
+    for api_key, base_url, model_name in _enrichment_model_attempts():
         model_kwargs: dict[str, Any] = {
             "api_key": api_key,
             "model": model_name,

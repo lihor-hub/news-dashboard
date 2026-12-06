@@ -288,10 +288,10 @@ def test_safe_provider_observations_record_primary_failure_and_fallback(
         api_key="primary-secret",
         enable_tracing=False,
         safe_observation=ai_client.SafeAIObservation(
-            operation="query-embedding", as_type="embedding", model="embed-model"
+            operation="query-embedding", as_type="embedding", model="text-embedding-3-small"
         ),
     )
-    assert client.embeddings.create(model="embed-model", input="PRIVATE") is response
+    assert client.embeddings.create(model="text-embedding-3-small", input="PRIVATE") is response
 
     names = [call.kwargs["name"] for call in langfuse.start_as_current_observation.call_args_list]
     assert names == ["query-embedding-primary", "query-embedding-fallback"]
@@ -833,7 +833,7 @@ def test_get_chat_client_falls_back_to_openai_on_embedding_error(
         "news_dashboard.ai_client.get_openai_client", side_effect=[primary, fallback]
     ) as factory:
         client = get_chat_client(api_key="free-key", base_url=None)
-        result: object = client.embeddings.create(model="m", input="x")
+        result: object = client.embeddings.create(model="text-embedding-3-small", input="x")
 
     assert result == "embedding-result"
     assert factory.call_count == 2
@@ -952,7 +952,7 @@ def test_model_resolvers_default_to_auto_when_free_llm_gateway_configured(
     assert using_free_llm_gateway() is True
     assert resolve_chat_model() == "auto"
     assert resolve_chat_model(default="gpt-4o") == "auto"
-    assert resolve_embedding_model() == "auto"
+    assert resolve_embedding_model() == "text-embedding-3-small"
     assert resolve_tts_model() == "auto"
     assert resolve_tts_model(default="gpt-4o-mini-tts") == "auto"
 
@@ -1028,6 +1028,6 @@ def test_get_chat_client_does_not_fall_back_to_openai_by_default(
         with pytest.raises(_UpstreamError, match="gateway error"):
             client.chat.completions.create(model="auto", messages=[])
         with pytest.raises(_UpstreamError, match="gateway error"):
-            client.embeddings.create(model="auto", input="x")
+            client.embeddings.create(model="text-embedding-3-small", input="x")
 
     assert factory.call_count == 1
