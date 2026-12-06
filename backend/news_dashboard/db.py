@@ -323,6 +323,21 @@ POSTGRES_SCHEMA = [
     "ALTER TABLE briefings ADD COLUMN IF NOT EXISTS script JSONB",
     "ALTER TABLE ingest_run_sources ADD COLUMN IF NOT EXISTS duration_ms INTEGER",
     "ALTER TABLE briefings ADD COLUMN IF NOT EXISTS focus_prompt TEXT",
+    f"""
+    CREATE TABLE IF NOT EXISTS article_embeddings (
+      article_id    BIGINT NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+      model         TEXT NOT NULL,
+      dimensions    INTEGER NOT NULL DEFAULT {EMBEDDING_DIMENSIONS},
+      embedding_vec vector({EMBEDDING_DIMENSIONS}) NOT NULL,
+      created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (article_id, model)
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_article_embeddings_model
+      ON article_embeddings(model, article_id)
+    """,
 ]
 
 POSTGRES_MULTIUSER_SCHEMA = [
@@ -1399,6 +1414,10 @@ POSTGRES_POST_BACKFILL_SCHEMA = [
     """
     CREATE INDEX IF NOT EXISTS idx_articles_embedding_vec_hnsw
       ON articles USING hnsw (embedding_vec vector_cosine_ops)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_article_embeddings_vec_hnsw
+      ON article_embeddings USING hnsw (embedding_vec vector_cosine_ops)
     """,
     "ALTER TABLE articles DROP COLUMN IF EXISTS embedding",
 ]

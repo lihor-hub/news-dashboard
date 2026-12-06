@@ -72,11 +72,12 @@ def test_generate_insights_passes_none_user_id_when_no_user() -> None:
 
 
 def test_embed_passes_system_user_id_to_trace_params() -> None:
+    from news_dashboard.db import EMBEDDING_DIMENSIONS
     from news_dashboard.embeddings import _embed
 
     mock_tp = MagicMock(return_value={})
     mock_response = MagicMock()
-    mock_response.data[0].embedding = [0.1, 0.2, 0.3]
+    mock_response.data[0].embedding = [0.1] * EMBEDDING_DIMENSIONS
     mock_client = MagicMock()
     mock_client.embeddings.create.return_value = mock_response
 
@@ -91,10 +92,11 @@ def test_embed_passes_system_user_id_to_trace_params() -> None:
 
 
 def test_embed_uses_free_llm_gateway_base_url_when_configured() -> None:
+    from news_dashboard.db import EMBEDDING_DIMENSIONS
     from news_dashboard.embeddings import _embed
 
     mock_response = MagicMock()
-    mock_response.data[0].embedding = [0.1, 0.2, 0.3]
+    mock_response.data[0].embedding = [0.1] * EMBEDDING_DIMENSIONS
     mock_client = MagicMock()
     mock_client.embeddings.create.return_value = mock_response
 
@@ -121,10 +123,11 @@ def test_embed_uses_free_llm_gateway_base_url_when_configured() -> None:
 
 
 def test_embed_uses_shared_openai_base_url_when_briefing_gateway_missing() -> None:
+    from news_dashboard.db import EMBEDDING_DIMENSIONS
     from news_dashboard.embeddings import _embed
 
     mock_response = MagicMock()
-    mock_response.data[0].embedding = [0.1, 0.2, 0.3]
+    mock_response.data[0].embedding = [0.1] * EMBEDDING_DIMENSIONS
     mock_client = MagicMock()
     mock_client.embeddings.create.return_value = mock_response
 
@@ -151,10 +154,11 @@ def test_embed_uses_shared_openai_base_url_when_briefing_gateway_missing() -> No
 
 
 def test_embed_falls_back_to_openai_when_no_gateway_configured() -> None:
+    from news_dashboard.db import EMBEDDING_DIMENSIONS
     from news_dashboard.embeddings import _embed
 
     mock_response = MagicMock()
-    mock_response.data[0].embedding = [0.1, 0.2, 0.3]
+    mock_response.data[0].embedding = [0.1] * EMBEDDING_DIMENSIONS
     mock_client = MagicMock()
     mock_client.embeddings.create.return_value = mock_response
 

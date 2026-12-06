@@ -640,25 +640,50 @@ def _load_user_signals(conn: Any, user_id: int) -> list[ArticleSignal]:
     return signals
 
 
-def _load_user_history_vectors(conn: Any, user_id: int) -> list[list[float]]:
-    """Decode embeddings of the user's valued history (starred or done).
+def _load_user_history_vectors(
+    conn: Any,
+    user_id: int,
+    *,
+    model: str | None = None,
+) -> list[list[float]]:
+    """Decode embeddings of the user's valued history for the active model.
 
-    Articles without an embedding are skipped, so an empty list means "no
-    embedded history" and semantic scoring stays disabled for this user.
+    Articles without an embedding for the active model are skipped, so an empty
+    list means "no embedded history" and semantic scoring stays disabled for
+    this user rather than mixing vectors across model generations.
     """
-    from news_dashboard.embeddings import parse_vector
+    from news_dashboard.embeddings import (
+        active_embedding_model,
+        parse_vector,
+        uses_legacy_embedding_column,
+    )
 
-    rows = conn.execute(
-        """
-        SELECT a.embedding_vec
-        FROM user_article_state uas
-        JOIN articles a ON a.id = uas.article_id
-        WHERE uas.user_id = %s
-          AND a.embedding_vec IS NOT NULL
-          AND (uas.starred IS TRUE OR uas.state = 'done')
-        """,
-        (user_id,),
-    ).fetchall()
+    target_model = active_embedding_model(model)
+    legacy = uses_legacy_embedding_column(target_model)
+    if legacy:
+        rows = conn.execute(
+            """
+            SELECT a.embedding_vec
+            FROM user_article_state uas
+            JOIN articles a ON a.id = uas.article_id
+            WHERE uas.user_id = %s
+              AND a.embedding_vec IS NOT NULL
+              AND (uas.starred IS TRUE OR uas.state = 'done')
+            """,
+            (user_id,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT ae.embedding_vec
+            FROM user_article_state uas
+            JOIN article_embeddings ae
+              ON ae.article_id = uas.article_id AND ae.model = %s
+            WHERE uas.user_id = %s
+              AND (uas.starred IS TRUE OR uas.state = 'done')
+            """,
+            (target_model, user_id),
+        ).fetchall()
     vectors: list[list[float]] = []
     for row in rows:
         value = row_to_dict(row).get("embedding_vec")
@@ -667,37 +692,56 @@ def _load_user_history_vectors(conn: Any, user_id: int) -> list[list[float]]:
     return vectors
 
 
-def _load_candidates(conn: Any, user_id: int, limit: int) -> list[dict[str, Any]]:
+def _load_candidates(
+    conn: Any,
+    user_id: int,
+    limit: int,
+    *,
+    model: str | None = None,
+) -> list[dict[str, Any]]:
     """Read today/later-eligible articles with their cold-start base score.
 
-    Scoped to the user's visible corpus: global sources the user has not
-    disabled, and private sources owned by this user.
+    Scoped to the user's visible corpus and the active embedding model.
     """
+    from news_dashboard.embeddings import active_embedding_model, uses_legacy_embedding_column
     from news_dashboard.ingest.service import _COLD_START_RECOMMENDATION_SCORE_SQL
+
+    target_model = active_embedding_model(model)
+    legacy = uses_legacy_embedding_column(target_model)
+    emb_join = (
+        ""
+        if legacy
+        else (
+            "LEFT JOIN article_embeddings ae "
+            "ON ae.article_id = a.id AND ae.model = %(embedding_model)s"
+        )
+    )
+    vec_col = "a.embedding_vec" if legacy else "ae.embedding_vec AS embedding_vec"
 
     rows = conn.execute(
         f"""
-        SELECT a.id, a.title, a.source_slug, a.category, a.tags, a.embedding_vec,
+        SELECT a.id, a.title, a.source_slug, a.category, a.tags, {vec_col},
           a.importance_score,
           EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - a.discovered_at))
             / 3600.0 AS age_hours,
           {_COLD_START_RECOMMENDATION_SCORE_SQL} AS base_score
         FROM articles a
+        {emb_join}
         LEFT JOIN sources src ON src.slug = a.source_slug
         LEFT JOIN user_sources us_src
-          ON us_src.user_id = %s AND us_src.source_slug = a.source_slug
+          ON us_src.user_id = %(user_id)s AND us_src.source_slug = a.source_slug
         LEFT JOIN user_article_state uas
-          ON uas.article_id = a.id AND uas.user_id = %s
+          ON uas.article_id = a.id AND uas.user_id = %(user_id)s
         WHERE (a.canonical_id IS NULL OR COALESCE(uas.state, 'today') != 'archived')
           AND COALESCE(uas.state, 'today') IN ('today', 'later')
           AND (
             (src.owner_user_id IS NULL AND COALESCE(us_src.enabled, TRUE))
-            OR src.owner_user_id = %s
+            OR src.owner_user_id = %(user_id)s
           )
         ORDER BY a.discovered_at DESC, a.id DESC
-        LIMIT %s
+        LIMIT %(limit)s
         """,
-        (user_id, user_id, user_id, limit),
+        {"user_id": user_id, "limit": limit, "embedding_model": target_model},
     ).fetchall()
     return [row_to_dict(row) for row in rows]
 

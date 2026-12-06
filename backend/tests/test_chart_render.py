@@ -730,14 +730,16 @@ def test_helm_template_renders_free_llm_model_and_fallback_settings() -> None:
     output = _render_chart(
         "app.ai.freeLlmBaseUrl=https://llm.example/v1",
         "app.ai.freeLlmModel=auto",
-        "app.ai.freeLlmEmbeddingModel=auto",
+        "app.ai.freeLlmEmbeddingModel=gemini-embedding-001",
         "app.ai.freeLlmTtsModel=auto",
         "app.ai.openaiFallbackEnabled=true",
+        "app.ai.openaiFallbackModel=gpt-4o-mini",
     )
     deployment_env = _env_block(_manifest_for_kind(output, "Deployment"))
 
     assert 'value: "https://llm.example/v1"' in _env_entry(deployment_env, "FREE_LLM_BASE_URL")
     assert 'value: "auto"' in _env_entry(deployment_env, "FREE_LLM_MODEL")
-    assert 'value: "auto"' in _env_entry(deployment_env, "FREE_LLM_EMBEDDING_MODEL")
+    assert 'value: "gemini-embedding-001"' in _env_entry(deployment_env, "FREE_LLM_EMBEDDING_MODEL")
     assert 'value: "auto"' in _env_entry(deployment_env, "FREE_LLM_TTS_MODEL")
     assert 'value: "true"' in _env_entry(deployment_env, "AI_OPENAI_FALLBACK_ENABLED")
+    assert 'value: "gpt-4o-mini"' in _env_entry(deployment_env, "OPENAI_FALLBACK_MODEL")

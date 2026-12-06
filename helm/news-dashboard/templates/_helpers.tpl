@@ -65,6 +65,10 @@
 - name: AI_OPENAI_FALLBACK_ENABLED
   value: "true"
 {{- end }}
+{{- if .Values.app.ai.openaiFallbackModel }}
+- name: OPENAI_FALLBACK_MODEL
+  value: {{ .Values.app.ai.openaiFallbackModel | quote }}
+{{- end }}
 {{- if .Values.app.ai.briefingModel }}
 - name: OPENAI_BRIEFING_MODEL
   value: {{ .Values.app.ai.briefingModel | quote }}

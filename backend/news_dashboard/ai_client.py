@@ -39,6 +39,11 @@ type PromptType = Literal["text", "chat"]
 _DEFAULT_AI_REQUEST_TIMEOUT_SECONDS = 30.0
 _DEFAULT_AI_TTS_TIMEOUT_SECONDS = 120.0
 DEFAULT_FREE_LLM_MODEL = "auto"
+DEFAULT_OPENAI_CHAT_MODEL = "gpt-4o-mini"
+LEGACY_EMBEDDING_MODEL = "text-embedding-3-small"
+OPENAI_EMBEDDING_MODELS = frozenset(
+    {"text-embedding-3-small", "text-embedding-3-large", "text-embedding-ada-002"}
+)
 _TRUTHY_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
 
 
@@ -224,7 +229,14 @@ def _resolve_model(
     return default
 
 
-def resolve_chat_model(override: str | None = None, *, default: str = "gpt-4o-mini") -> str:
+def is_openai_embedding_model(model: str) -> bool:
+    """Return True when *model* is a concrete OpenAI-native embedding model."""
+    return model.strip() in OPENAI_EMBEDDING_MODELS
+
+
+def resolve_chat_model(
+    override: str | None = None, *, default: str = DEFAULT_OPENAI_CHAT_MODEL
+) -> str:
     """Resolve the chat model name for the active AI provider.
 
     Precedence: explicit per-feature *override* > ``FREE_LLM_MODEL`` >
@@ -233,17 +245,72 @@ def resolve_chat_model(override: str | None = None, *, default: str = "gpt-4o-mi
     return _resolve_model(override, os.getenv("FREE_LLM_MODEL"), default)
 
 
+def resolve_openai_fallback_chat_model(
+    primary_model: str,
+    *,
+    override: str | None = None,
+    default: str = DEFAULT_OPENAI_CHAT_MODEL,
+) -> str:
+    """Resolve an OpenAI-supported chat model for runtime fallback.
+
+    Never returns the free LLM gateway's ``"auto"`` alias so fallback requests
+    to ``api.openai.com`` do not fail on gateway-only model names.
+    """
+    cleaned_default = default.strip()
+    fallback_default = (
+        cleaned_default
+        if cleaned_default and cleaned_default.lower() != DEFAULT_FREE_LLM_MODEL
+        else DEFAULT_OPENAI_CHAT_MODEL
+    )
+    if override is not None and override.strip():
+        candidate = override.strip()
+        if candidate.lower() == DEFAULT_FREE_LLM_MODEL:
+            msg = "OpenAI fallback chat model cannot be 'auto'"
+            raise ValueError(msg)
+        return candidate
+    env_override = (os.getenv("OPENAI_FALLBACK_MODEL") or "").strip()
+    if env_override:
+        if env_override.lower() == DEFAULT_FREE_LLM_MODEL:
+            msg = "OPENAI_FALLBACK_MODEL cannot be 'auto'"
+            raise ValueError(msg)
+        return env_override
+    cleaned_primary = primary_model.strip()
+    free_model = (os.getenv("FREE_LLM_MODEL") or "").strip()
+    if (
+        not cleaned_primary
+        or cleaned_primary.lower() == DEFAULT_FREE_LLM_MODEL
+        or (free_model and cleaned_primary == free_model)
+    ):
+        return fallback_default
+    return cleaned_primary
+
+
 def resolve_embedding_model(
     override: str | None = None,
     *,
-    default: str = "text-embedding-3-small",
+    default: str = LEGACY_EMBEDDING_MODEL,
 ) -> str:
-    """Resolve the embedding model name for the active AI provider.
+    """Resolve a concrete embedding model name for the active AI provider.
+
+    Embeddings never default to ``"auto"`` (even when ``FREE_LLM_BASE_URL`` is
+    set) and explicitly reject ``"auto"`` so vector indexes remain pinned to one
+    concrete model generation.
 
     Precedence: explicit per-feature *override* > ``FREE_LLM_EMBEDDING_MODEL`` >
-    ``"auto"`` when ``FREE_LLM_BASE_URL`` is set > *default*.
+    *default* (``"text-embedding-3-small"``).
     """
-    return _resolve_model(override, os.getenv("FREE_LLM_EMBEDDING_MODEL"), default)
+    if override is not None and override.strip():
+        resolved = override.strip()
+    else:
+        free_override = (os.getenv("FREE_LLM_EMBEDDING_MODEL") or "").strip()
+        resolved = free_override or default.strip()
+    if not resolved or resolved.lower() == DEFAULT_FREE_LLM_MODEL:
+        msg = (
+            "Embedding model must be a concrete model name, not 'auto'. "
+            "Set FREE_LLM_EMBEDDING_MODEL or OPENAI_EMBEDDING_MODEL explicitly."
+        )
+        raise ValueError(msg)
+    return resolved
 
 
 def resolve_tts_model(override: str | None = None, *, default: str = "tts-1") -> str:
@@ -337,9 +404,10 @@ def get_chat_model(
     if not openai_key or (openai_key, openai_base) == (api_key, base_url):
         return primary
 
+    resolved_fallback_model = resolve_openai_fallback_chat_model(model)
     fallback_kwargs: dict[str, Any] = {
         "api_key": openai_key,
-        "model": model,
+        "model": resolved_fallback_model,
         "timeout": request_timeout_seconds() if timeout_seconds is None else timeout_seconds,
     }
     if openai_base is not None:
@@ -379,13 +447,16 @@ def _invoke[T](
     call: Callable[[OpenAI], T],
     observation: SafeAIObservation | None = None,
     request_attempt: int = 1,
+    *,
+    fallback_call: Callable[[OpenAI], T] | None = None,
+    fallback_observation: SafeAIObservation | None = None,
 ) -> T:
     """Run *call* against *primary*; on OpenAIError retry once on the OpenAI fallback.
 
-    The same request is replayed verbatim (same model and kwargs) against a
-    lazily-built OpenAI client, so the fallback is only constructed when the free
-    LLM gateway actually fails. When no distinct fallback is configured, the call
-    runs directly against *primary* and any error propagates unchanged.
+    When *fallback_call* is provided (e.g. to map a gateway ``"auto"`` model
+    name onto an OpenAI-supported fallback model), the fallback uses it;
+    otherwise *call* is replayed verbatim. The OpenAI fallback client is built
+    lazily only when the primary provider fails.
     """
     if fallback is None:
         return _safe_provider_call(
@@ -422,8 +493,8 @@ def _invoke[T](
         fallback_client = get_openai_client(**kwargs)
         return _safe_provider_call(
             fallback_client,
-            call,
-            observation,
+            fallback_call if fallback_call is not None else call,
+            fallback_observation if fallback_observation is not None else observation,
             provider="fallback",
             attempt=2,
             request_attempt=request_attempt,
@@ -522,12 +593,33 @@ class _FallbackCompletions:
 
     def create(self, **kwargs: Any) -> Any:
         self._request_attempt += 1
+        fallback_call: Callable[[OpenAI], Any] | None = None
+        fallback_observation = self._observation
+        if self._fallback is not None:
+            fallback_kwargs = dict(kwargs)
+            if isinstance(fallback_kwargs.get("model"), str):
+                fallback_model = resolve_openai_fallback_chat_model(fallback_kwargs["model"])
+                fallback_kwargs["model"] = fallback_model
+                if self._observation is not None:
+                    fallback_observation = SafeAIObservation(
+                        operation=self._observation.operation,
+                        as_type=self._observation.as_type,
+                        model=fallback_model,
+                        model_parameters=self._observation.model_parameters,
+                    )
+
+            def _fallback_create(client: OpenAI) -> Any:
+                return client.chat.completions.create(**fallback_kwargs)
+
+            fallback_call = _fallback_create
         return _invoke(
             self._primary,
             self._fallback,
             lambda c: c.chat.completions.create(**kwargs),
             self._observation,
             self._request_attempt,
+            fallback_call=fallback_call,
+            fallback_observation=fallback_observation,
         )
 
 
@@ -544,7 +636,7 @@ class _FallbackChat:
 
 
 class _FallbackEmbeddings:
-    """``embeddings`` shim that routes ``create`` through :func:`_invoke`."""
+    """``embeddings`` shim that only falls back to OpenAI for OpenAI embedding models."""
 
     def __init__(
         self,
@@ -559,9 +651,13 @@ class _FallbackEmbeddings:
 
     def create(self, **kwargs: Any) -> Any:
         self._request_attempt += 1
+        requested_model = str(kwargs.get("model") or "")
+        # Never fall back to OpenAI for a non-OpenAI embedding model — mixing
+        # embedding spaces corrupts cosine similarity across stored vectors.
+        embedding_fallback = self._fallback if is_openai_embedding_model(requested_model) else None
         return _invoke(
             self._primary,
-            self._fallback,
+            embedding_fallback,
             lambda c: c.embeddings.create(**kwargs),
             self._observation,
             self._request_attempt,
