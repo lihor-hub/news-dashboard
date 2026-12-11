@@ -70,7 +70,7 @@ dev = [
   "types-defusedxml>=0.7.0",
   "vulture>=2.14",
   "Pillow>=11.0.0",
-  "types-protobuf>=7.35.1.20260906",
+  "types-protobuf>=7.35.1.20261122",
   "types-pyyaml>=6.0.12.20261113",
 ]
 
