@@ -15,11 +15,11 @@
     "build:win": "electron-builder --win"
   },
   "devDependencies": {
-    "electron": "^45.7.0",
+    "electron": "^45.8.2",
     "electron-builder": "^26.18.0"
   },
   "dependencies": {
-    "@sentry/node": "^11.26.0",
+    "@sentry/node": "^11.28.0",
     "electron-updater": "^6.8.11"
   }
 }
