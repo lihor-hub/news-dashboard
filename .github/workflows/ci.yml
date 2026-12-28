@@ -474,7 +474,7 @@ jobs:
 
       - name: Upload Backend to Codecov
         if: steps.backend-coverage.outputs.exists == 'true'
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage-backend/*.xml
@@ -485,7 +485,7 @@ jobs:
 
       - name: Upload Frontend to Codecov
         if: steps.frontend-coverage.outputs.exists == 'true'
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage-frontend/lcov.info
@@ -1255,7 +1255,7 @@ jobs:
 
       - name: Upload Trivy scan results to GitHub Security tab
         if: ${{ !cancelled() && steps.trivy-report.outputs.exists == 'true' }}
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           sarif_file: trivy-results.sarif
           category: trivy
